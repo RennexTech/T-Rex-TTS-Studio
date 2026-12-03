@@ -2,9 +2,13 @@
 
 ### Ten TTS engines. One control room. Zero GPUs required to run... 😈
 
+<img width="1680" height="1002" alt="image" src="https://github.com/user-attachments/assets/f9ab78d4-93d8-46b8-a14c-b532841723dc" /> 
+
 A desktop launcher and collection of standalone Text-to-Speech studios.
 
 Choose an engine. Open its studio. Make it talk.
+
+<img width="1680" height="982" alt="image" src="https://github.com/user-attachments/assets/3412910e-3692-4370-aac1-b0da56c6d529" />
 
 ---
 
