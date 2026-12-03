@@ -1,0 +1,17 @@
+[project]
+name = "phonontts"
+version = "1.0.0"
+description = "Independent TrexStudio TTS engine"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "torch",
+    "transformers @ https://github.com/huggingface/transformers/archive/refs/heads/main.zip",
+    "numpy",
+    "soundfile",
+    "pygame",
+    "safetensors",
+    "huggingface-hub",
+]
+
+[tool.uv]
+package = false

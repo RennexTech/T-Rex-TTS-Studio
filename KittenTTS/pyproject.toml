@@ -1,0 +1,14 @@
+[project]
+name = "trexstudio-kittentts-studio"
+version = "1.0.0"
+description = "Independent TrexStudio TTS engine"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "numpy",
+    "soundfile",
+    "pygame",
+    "kittentts @ https://github.com/KittenML/KittenTTS/releases/download/0.8.1/kittentts-0.8.1-py3-none-any.whl",
+]
+
+[tool.uv]
+package = false

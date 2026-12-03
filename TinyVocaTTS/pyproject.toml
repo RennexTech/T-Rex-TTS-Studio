@@ -1,0 +1,16 @@
+[project]
+name = "trexstudio-tinyvocatts-studio"
+version = "1.0.0"
+description = "Independent TrexStudio TTS engine"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "onnxruntime",
+    "numpy",
+    "soundfile",
+    "pygame",
+    "huggingface-hub",
+    "dizione @ https://github.com/n4ze3m/dizione/archive/refs/heads/main.zip",
+]
+
+[tool.uv]
+package = false

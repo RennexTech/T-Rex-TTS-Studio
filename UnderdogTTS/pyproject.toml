@@ -1,0 +1,13 @@
+[project]
+name = "trexstudio-underdogtts-studio"
+version = "1.0.0"
+description = "Independent TrexStudio TTS engine"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "huggingface-hub>=2.5.0",
+    "numpy",
+    "pygame",
+]
+
+[tool.uv]
+package = false

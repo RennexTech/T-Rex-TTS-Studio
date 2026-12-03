@@ -1,0 +1,14 @@
+[project]
+name = "trexstudio-pockettts-studio"
+version = "1.0.0"
+description = "Independent TrexStudio TTS engine"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+    "pocket-tts",
+    "numpy",
+    "soundfile",
+    "pygame",
+]
+
+[tool.uv]
+package = false
