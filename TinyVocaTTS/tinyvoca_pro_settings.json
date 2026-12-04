@@ -1,0 +1,20 @@
+{
+  "theme": "light",
+  "mode": "parts",
+  "voice": "M2",
+  "speed": 1.0,
+  "mp3": false,
+  "auto_clean": true,
+  "run_mode": "auto",
+  "replace_old": true,
+  "follow": true,
+  "autonext": false,
+  "remember": true,
+  "volume": 0.9,
+  "output": "D:\\Text.To.Speech.UV\\TinyVocaTTS\\output",
+  "threads": 4,
+  "pack": "classic",
+  "voice_classic": "M2",
+  "pitch": 0.0,
+  "prange": 1.0
+}

@@ -1,0 +1,16 @@
+{
+  "theme": "light",
+  "mode": "parts",
+  "run_mode": "auto",
+  "voice": "bill_boerst",
+  "speed": 1.0,
+  "mp3": true,
+  "auto_clean": true,
+  "replace_old": true,
+  "follow": true,
+  "autonext": false,
+  "remember": true,
+  "volume": 0.9,
+  "output": "D:\\Text.To.Speech.UV\\PocketTTS\\output",
+  "pocket_model": "english_2m_2026-10"
+}

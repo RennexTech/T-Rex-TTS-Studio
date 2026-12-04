@@ -1,0 +1,16 @@
+{
+  "theme": "light",
+  "mode": "parts",
+  "voice": "Default",
+  "speed": 1.0,
+  "mp3": true,
+  "auto_clean": true,
+  "run_mode": "manual",
+  "replace_old": true,
+  "follow": true,
+  "autonext": false,
+  "remember": true,
+  "volume": 0.9,
+  "output": "D:\\Text.To.Speech.UV\\PhononTTS\\output",
+  "threads": 4
+}
