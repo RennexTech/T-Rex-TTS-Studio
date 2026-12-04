@@ -8,7 +8,7 @@ A desktop launcher and collection of standalone Text-to-Speech studios.
 
 Choose an engine. Open its studio. Make it talk.
 
-<img width="1680" height="982" alt="image" src="https://github.com/user-attachments/assets/3412910e-3692-4370-aac1-b0da56c6d529" />
+<img width="1680" height="1002" alt="image" src="https://github.com/user-attachments/assets/fe3e1669-41ba-45a7-9716-f220179dc68f" />
 
 ---
 
