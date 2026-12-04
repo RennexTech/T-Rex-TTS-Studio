@@ -2,7 +2,7 @@
 
 ### Ten TTS engines. One control room. Zero GPUs required to run... 😈
 
-<img width="1680" height="1002" alt="image" src="https://github.com/user-attachments/assets/f9ab78d4-93d8-46b8-a14c-b532841723dc" /> 
+<img width="1680" height="1002" alt="image" src="https://github.com/user-attachments/assets/49eec160-8366-4f02-87c9-064da871151c" />
 
 A desktop launcher and collection of standalone Text-to-Speech studios.
 
