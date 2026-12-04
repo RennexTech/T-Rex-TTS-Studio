@@ -1,7 +1,7 @@
 """
-tiny_voca_studio.py  -  Tiny Voca Studio Pro
+tiny_voca_studio_normal.py  -  Tiny Voca Studio Pro (classic Tk UI)
 
-Same Pro layout as Kokoro Studio Pro (parts list, built-in player with skip 5/10/30s,
+Classic rectangular Tkinter interface; preserves the Pro layout (parts list, built-in player with skip 5/10/30s,
 seek bar and follow-along highlighting, paste tools, part splitter, serious text cleaner),
 running the 4.5M-parameter tiny-voca model (two voices, F2 + M2, 24 kHz) on CPU through
 ONNX Runtime, with the dizione phonemizer.  Extras: pitch + expression sliders, thread
@@ -19,7 +19,7 @@ After that:  tinyvoca_pro.vbs (silent launcher).
 """
 APP_NAME = 'Tiny Voca Studio Pro'
 APP_SLUG = 'tinyvoca_pro'
-SUBTITLE = '4.5M  \u00b7  parts  \u00b7  reader'
+SUBTITLE = 'Tiny voice engine  ·  audiobook workspace'
 TITLE_FONT = ('Georgia', 20, 'bold', 'italic')
 TEXT_FONT = ('Georgia', 12)
 
@@ -54,6 +54,7 @@ import time
 import traceback
 import unicodedata
 import wave
+import weakref
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -823,6 +824,170 @@ def system_prefers_dark():
 
 
 # ============================================================
+#  ROUNDED NATIVE-TK CONTROLS
+# ============================================================
+_PALETTE = LIGHT
+_BUTTONS = weakref.WeakSet()
+
+
+_PALETTE = LIGHT
+_BUTTONS = weakref.WeakSet()
+
+
+def set_palette(palette):
+    """Update the palette used by all ordinary rectangular Tk buttons."""
+    global _PALETTE
+    _PALETTE = palette
+    for button in tuple(_BUTTONS):
+        try:
+            button._apply_colors()
+        except tk.TclError:
+            pass
+
+
+class RButton(tk.Button):
+    """
+    Compatibility wrapper for the old custom button API.
+
+    The old version painted rounded buttons on Canvas. This version uses
+    an ordinary rectangular Tk Button while retaining the same constructor,
+    style names, command handling, width semantics and state() calls used
+    throughout the application.
+    """
+
+    _STYLES = {
+        'TButton':       ('surface2', 'fg', 'border'),
+        'Small.TButton': ('surface2', 'fg', 'border'),
+        'Ghost.TButton': ('bg', 'muted', 'border'),
+        'Undo.TButton':  ('accent', 'accent_fg', 'accent'),
+        'Accent.TButton':('accent', 'accent_fg', 'accent'),
+        'Play.TButton':  ('accent', 'accent_fg', 'accent'),
+        'SegOn.TButton': ('accent', 'accent_fg', 'accent'),
+        'SegOff.TButton':('surface2', 'muted', 'border'),
+        'Danger.TButton':('surface2', 'err', 'err'),
+    }
+
+    _ACCENT_STYLES = {
+        'Undo.TButton', 'Accent.TButton', 'Play.TButton', 'SegOn.TButton'
+    }
+
+    def __init__(self, master, text='', command=None, style='TButton',
+                 width=None, **kwargs):
+        self._label = text
+        self.command = command
+        self._style = style
+        self._char_width = width
+        self._enabled = True
+
+        font = kwargs.pop('font', None)
+        if font is None:
+            try:
+                font = master.winfo_toplevel().f_ui
+            except (AttributeError, tk.TclError):
+                font = ('Segoe UI', 9)
+
+        padx = kwargs.pop('padx', 12)
+        pady = kwargs.pop('pady', 6)
+        kwargs.pop('radius', None)       # accepted for compatibility; never drawn
+        kwargs.pop('pixel_width', None)
+        kwargs.pop('pixel_height', None)
+
+        tk.Button.__init__(
+            self,
+            master,
+            text=text,
+            command=command,
+            font=font,
+            width=width if width is not None else 0,
+            padx=padx,
+            pady=pady,
+            bd=1,
+            borderwidth=1,
+            relief='raised',
+            overrelief='raised',
+            highlightthickness=0,
+            takefocus=True,
+            cursor='hand2',
+            anchor='center',
+            **kwargs
+        )
+        _BUTTONS.add(self)
+        self._apply_colors()
+
+    def _apply_colors(self):
+        p = _PALETTE
+        bg_key, fg_key, edge_key = self._STYLES.get(
+            self._style, self._STYLES['TButton']
+        )
+        bg = p[bg_key]
+        fg = p[fg_key]
+        edge = p[edge_key]
+
+        if self._style in self._ACCENT_STYLES:
+            active_bg = p['accent_hover']
+        elif self._style == 'Danger.TButton':
+            active_bg = p['err']
+        else:
+            active_bg = p['border']
+
+        tk.Button.configure(
+            self,
+            background=bg,
+            foreground=fg if self._enabled else p['muted'],
+            activebackground=active_bg,
+            activeforeground=fg,
+            disabledforeground=p['muted'],
+            highlightbackground=edge,
+            highlightcolor=p['accent'],
+        )
+
+    def configure(self, cnf=None, **kwargs):
+        if isinstance(cnf, dict):
+            kwargs = {**cnf, **kwargs}
+
+        if 'text' in kwargs:
+            self._label = kwargs['text']
+        if 'style' in kwargs:
+            self._style = kwargs.pop('style')
+        if 'command' in kwargs:
+            self.command = kwargs['command']
+        if 'state' in kwargs:
+            state = kwargs['state']
+            self._enabled = state not in ('disabled', tk.DISABLED)
+            kwargs['state'] = tk.NORMAL if self._enabled else tk.DISABLED
+
+        result = tk.Button.configure(self, **kwargs)
+        self._apply_colors()
+        return result
+
+    config = configure
+
+    def state(self, statespec=None):
+        """Provide the ttk-like state API used by the engine controls."""
+        if statespec is None:
+            return () if self._enabled else ('disabled',)
+
+        for state in statespec:
+            if state in ('disabled', tk.DISABLED):
+                self._enabled = False
+            elif state in ('!disabled', 'normal', tk.NORMAL):
+                self._enabled = True
+
+        tk.Button.configure(
+            self, state=tk.NORMAL if self._enabled else tk.DISABLED
+        )
+        self._apply_colors()
+        return self.state()
+
+    def cget(self, key):
+        if key == 'style':
+            return self._style
+        if key == 'command':
+            return self.command
+        return tk.Button.cget(self, key)
+
+
+# ============================================================
 #  MODELS
 # ============================================================
 class Cancelled(Exception):
@@ -868,8 +1033,8 @@ class Studio(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(APP_NAME)
-        self.geometry('1180x860')
-        self.minsize(980, 700)
+        self.geometry('1280x900')
+        self.minsize(1020, 720)
 
         self.cfg = self._load_cfg()
         self.ffmpeg = find_ffmpeg()
@@ -917,6 +1082,17 @@ class Studio(tk.Tk):
         self.follow = tk.BooleanVar(value=bool(self.cfg.get('follow', True)))
         self.autonext = tk.BooleanVar(value=bool(self.cfg.get('autonext', False)))
         self.remember = tk.BooleanVar(value=bool(self.cfg.get('remember', True)))
+        self.autostart = tk.BooleanVar(value=bool(self.cfg.get('autostart', False)))
+        self.loop = tk.BooleanVar(value=bool(self.cfg.get('loop', False)))
+        self.watch_clip = tk.BooleanVar(
+            value=bool(self.cfg.get('watch_clip', False)) or self.run_mode.get() == 'auto')
+        self.on_top = tk.BooleanVar(value=bool(self.cfg.get('on_top', False)))
+        self.mini = None
+        self.mini_preview = None
+        self.mini_status = None
+        self._clip_last = ''
+        self._clip_busy = False
+        self._clip_autoplay_queue = []
         self.volume = tk.DoubleVar(value=float(self.cfg.get('volume', 0.9)))
         self.seek_var = tk.DoubleVar(value=0.0)
         self.menus = []
@@ -932,6 +1108,9 @@ class Studio(tk.Tk):
         threading.Thread(target=self._worker, daemon=True).start()
         self.after(80, self._pump)
         self.after(200, self._tick)
+        self.after(600, self._clipboard_poll)
+        if self.on_top.get():
+            self.attributes('-topmost', True)
         self.backend.start()
         self.set_status('Paste text, then Generate (Ctrl+Enter).')
 
@@ -951,7 +1130,9 @@ class Studio(tk.Tk):
                 mp3=self.mp3.get(), auto_clean=self.auto_clean.get(), run_mode=self.run_mode.get(),
                 replace_old=self.replace_old.get(), follow=self.follow.get(),
                 autonext=self.autonext.get(), remember=self.remember.get(),
-                volume=round(self.volume.get(), 2), output=str(self.out_dir))
+                volume=round(self.volume.get(), 2), output=str(self.out_dir),
+                autostart=self.autostart.get(), loop=self.loop.get(),
+                watch_clip=self.watch_clip.get(), on_top=self.on_top.get())
             self.backend.save_settings(self.cfg)
             SETTINGS_FILE.write_text(json.dumps(self.cfg, indent=2), encoding='utf-8')
         except Exception:
@@ -971,6 +1152,12 @@ class Studio(tk.Tk):
         self._sync_part_text()
         self._save_cfg()
         self._save_session(force=True)
+        if self.mini is not None:
+            try:
+                self.mini.destroy()
+            except tk.TclError:
+                pass
+            self.mini = None
         try:
             self.player.stop()
         except Exception:
@@ -1011,17 +1198,28 @@ class Studio(tk.Tk):
             row=0, column=1, sticky='w', padx=14, pady=(8, 0))
         seg = ttk.Frame(head)
         seg.grid(row=0, column=2, padx=(0, 16))
-        self.manual_btn = ttk.Button(seg, text='MANUAL', width=11,
+        self.manual_btn = RButton(seg, text='MANUAL', width=11,
                                      command=lambda: self._set_run_mode('manual'))
         self.manual_btn.pack(side='left', padx=(0, 4))
-        self.auto_btn = ttk.Button(seg, text='AUTOMATIC', width=13,
+        self.auto_btn = RButton(seg, text='AUTOMATIC', width=13,
                                    command=lambda: self._set_run_mode('auto'))
         self.auto_btn.pack(side='left')
         self._paint_run_mode()
-        self.mode_btn = ttk.Button(head, command=self.toggle_mode, style='Ghost.TButton')
+        self.mode_btn = RButton(head, command=self.toggle_mode, style='Ghost.TButton')
         self.mode_btn.grid(row=0, column=3, padx=(0, 8))
-        self.theme_btn = ttk.Button(head, command=self._toggle_theme, style='Ghost.TButton')
-        self.theme_btn.grid(row=0, column=4, padx=(0, 8))
+        self.theme_btn = RButton(head, text='Theme', command=self._toggle_theme,
+                                 style='Ghost.TButton')
+        self.theme_btn.grid(row=0, column=4, padx=(0, 7))
+        self.mini_btn = RButton(head, text='Mini reader', command=self.toggle_mini,
+                                style='Ghost.TButton')
+        self.mini_btn.grid(row=0, column=5, padx=(0, 7))
+        ttk.Checkbutton(head, text='Auto-start', variable=self.autostart,
+                        command=self._save_cfg).grid(row=0, column=6, padx=(0, 7))
+        ttk.Checkbutton(head, text='Loop', variable=self.loop,
+                        command=self._save_cfg).grid(row=0, column=7, padx=(0, 7))
+        ttk.Checkbutton(head, text='Clipboard', variable=self.watch_clip,
+                        command=self._clipboard_setting_changed).grid(row=0, column=8,
+                                                                       padx=(0, 7))
         self.main_menu = tk.Menu(self, tearoff=0)
         self.menus.append(self.main_menu)
         mmn = self.main_menu
@@ -1044,7 +1242,7 @@ class Studio(tk.Tk):
         mmn.add_command(label='Keyboard shortcuts', command=self._show_shortcuts)
         self.main_menu.configure(postcommand=self._refresh_menus)
         ttk.Menubutton(head, text='Menu', menu=self.main_menu, style='Ghost.TMenubutton').grid(
-            row=0, column=5)
+            row=0, column=9)
 
         self.accent_line = tk.Frame(self, height=3)
         self.accent_line.grid(row=1, column=0, sticky='ew')
@@ -1065,7 +1263,7 @@ class Studio(tk.Tk):
         bar.columnconfigure(0, weight=1)
         ttk.Label(bar, textvariable=self.status, style='Status.TLabel').grid(
             row=0, column=0, sticky='w')
-        self.undo_btn = ttk.Button(bar, text='Undo delete', style='Undo.TButton',
+        self.undo_btn = RButton(bar, text='Undo delete', style='Undo.TButton',
                                    command=self.undo_delete)
         self.undo_btn.grid(row=0, column=1, padx=(10, 10))
         self.undo_btn.grid_remove()
@@ -1075,7 +1273,7 @@ class Studio(tk.Tk):
         self.batch_bar.grid_remove()
         self.queue_lbl = ttk.Label(bar, style='StatusMuted.TLabel')
         self.queue_lbl.grid(row=0, column=3, sticky='e')
-        self.cancel_all_btn = ttk.Button(bar, text='Cancel all', style='Undo.TButton',
+        self.cancel_all_btn = RButton(bar, text='Cancel all', style='Undo.TButton',
                                          command=self.cancel_all)
         self.cancel_all_btn.grid(row=0, column=4, padx=(12, 0))
         self.cancel_all_btn.grid_remove()
@@ -1159,16 +1357,16 @@ class Studio(tk.Tk):
 
         def put(widget, r, c, span=1, top=0):
             widget.grid(row=r, column=c, columnspan=span, sticky='ew', padx=2, pady=(top, 6))
-        put(ttk.Button(btns, text='Add part', command=self.add_part), 0, 0)
-        put(ttk.Button(btns, text='Duplicate', command=self.duplicate_part), 0, 1)
-        put(ttk.Button(btns, text='Delete', command=self.delete_selected), 0, 2)
-        put(ttk.Button(btns, text='Move up', command=lambda: self.move_parts(-1)), 1, 0)
-        put(ttk.Button(btns, text='Move down', command=lambda: self.move_parts(1)), 1, 1)
-        self.more_btn = ttk.Button(btns, text='More  \u25b4', command=self._popup_more)
+        put(RButton(btns, text='Add part', command=self.add_part), 0, 0)
+        put(RButton(btns, text='Duplicate', command=self.duplicate_part), 0, 1)
+        put(RButton(btns, text='Delete', command=self.delete_selected), 0, 2)
+        put(RButton(btns, text='Move up', command=lambda: self.move_parts(-1)), 1, 0)
+        put(RButton(btns, text='Move down', command=lambda: self.move_parts(1)), 1, 1)
+        self.more_btn = RButton(btns, text='More  \u25b4', command=self._popup_more)
         put(self.more_btn, 1, 2)
-        put(ttk.Button(btns, text='Generate all', command=self.generate_all,
+        put(RButton(btns, text='Generate all', command=self.generate_all,
                        style='Accent.TButton'), 2, 0, span=3)
-        put(ttk.Button(btns, text='Delete ALL parts + audio', command=self.delete_everything,
+        put(RButton(btns, text='Delete ALL parts + audio', command=self.delete_everything,
                        style='Danger.TButton'), 3, 0, span=3, top=12)
 
     def _build_editor(self):
@@ -1259,14 +1457,17 @@ class Studio(tk.Tk):
         pm.add_separator()
         pm.add_command(label='Load .txt file into this part ...', command=self.load_txt)
         pm.add_command(label='Load .txt file and split into parts ...', command=self.load_txt_split)
-        ttk.Menubutton(act, text='Paste', menu=pm, width=5).grid(row=0, column=0, padx=(0, 5))
+        RButton(act, text='Paste', command=self.paste_replace).grid(row=0, column=0, padx=(0, 4))
+        ttk.Menubutton(act, text='▾', menu=pm, width=2).grid(row=0, column=1, padx=(0, 5))
+        RButton(act, text='Paste & Go', style='Accent.TButton',
+                command=self.paste_and_go).grid(row=0, column=2, padx=(0, 5))
         self.clean_menu = tk.Menu(self, tearoff=0)
         self.menus.append(self.clean_menu)
         self.clean_menu.add_command(label='Clean this part now', command=self.clean_box)
         self.clean_menu.add_command(label='Cleaning options ...', command=self.open_clean_options)
         self.clean_menu.add_command(label='Pronunciation / replacements ...',
                                     command=self.open_replacements)
-        ttk.Menubutton(act, text='Clean', menu=self.clean_menu, width=5).grid(row=0, column=1, padx=(0, 5))
+        ttk.Menubutton(act, text='Clean', menu=self.clean_menu, width=5).grid(row=0, column=3, padx=(0, 5))
         self.text_menu = tk.Menu(self, tearoff=0)
         self.menus.append(self.text_menu)
         tm = self.text_menu
@@ -1278,14 +1479,14 @@ class Studio(tk.Tk):
         tm.add_command(label='Bigger text    Ctrl++', command=lambda: self.zoom_text(1))
         tm.add_command(label='Smaller text    Ctrl+-', command=lambda: self.zoom_text(-1))
         tm.add_command(label='Reset text size    Ctrl+0', command=lambda: self.zoom_text(0))
-        ttk.Menubutton(act, text='Text', menu=tm, width=4).grid(row=0, column=2, padx=(0, 5))
-        ttk.Button(act, text='Split ...', width=7, command=self.split_current).grid(
-            row=0, column=3, padx=(0, 5))
-        ttk.Button(act, text='Clear', width=6, command=self._clear).grid(row=0, column=4)
-        ttk.Button(act, text='Listen', width=7, command=self.listen_selected).grid(
-            row=0, column=6, padx=(0, 5))
-        ttk.Button(act, text='Generate', width=9, command=self.generate_selected,
-                   style='Accent.TButton').grid(row=0, column=7)
+        ttk.Menubutton(act, text='Text', menu=tm, width=4).grid(row=0, column=4, padx=(0, 5))
+        RButton(act, text='Split ...', width=7, command=self.split_current).grid(
+            row=0, column=5, padx=(0, 5))
+        RButton(act, text='Clear', width=6, command=self._clear).grid(row=0, column=6)
+        RButton(act, text='Listen', width=7, command=self.listen_selected).grid(
+            row=0, column=8, padx=(0, 5))
+        RButton(act, text='Generate', width=9, command=self.generate_selected,
+                   style='Accent.TButton').grid(row=0, column=9)
 
         pr = ttk.Frame(e)
         pr.grid(row=4, column=0, sticky='ew', pady=(8, 0))
@@ -1295,7 +1496,7 @@ class Studio(tk.Tk):
         self.pbar.grid(row=0, column=0, sticky='ew', padx=(0, 10))
         self.prog_lbl = ttk.Label(pr, width=34, style='Muted.TLabel')
         self.prog_lbl.grid(row=0, column=1, padx=(0, 8))
-        ttk.Button(pr, text='Cancel', command=self.cancel_selected).grid(row=0, column=2)
+        RButton(pr, text='Cancel', command=self.cancel_selected).grid(row=0, column=2)
 
     def _build_player(self):
         pl = ttk.Frame(self, style='Card.TFrame', padding=(14, 10))
@@ -1322,18 +1523,18 @@ class Studio(tk.Tk):
         row.columnconfigure(10, weight=1)
         col = 0
         for label, delta in (('-30s', -30), ('-10s', -10), ('-5s', -5)):
-            ttk.Button(row, text=label, width=4, style='Small.TButton',
+            RButton(row, text=label, width=4, style='Small.TButton',
                        command=lambda d=delta: self.skip(d)).grid(row=0, column=col, padx=(0, 3))
             col += 1
-        self.play_btn = ttk.Button(row, text='Play', width=6, command=self.toggle_play,
+        self.play_btn = RButton(row, text='Play', width=6, command=self.toggle_play,
                                    style='Play.TButton')
         self.play_btn.grid(row=0, column=col, padx=(6, 3))
         col += 1
-        ttk.Button(row, text='Stop', width=4, style='Small.TButton',
+        RButton(row, text='Stop', width=4, style='Small.TButton',
                    command=self.stop_play).grid(row=0, column=col, padx=(0, 6))
         col += 1
         for label, delta in (('+5s', 5), ('+10s', 10), ('+30s', 30)):
-            ttk.Button(row, text=label, width=4, style='Small.TButton',
+            RButton(row, text=label, width=4, style='Small.TButton',
                        command=lambda d=delta: self.skip(d)).grid(row=0, column=col, padx=(3, 0))
             col += 1
         self.time_lbl = ttk.Label(row, text='00:00', style='CardMuted.TLabel', width=7)
@@ -1346,14 +1547,15 @@ class Studio(tk.Tk):
         self.seek.bind('<ButtonRelease-1>', self._seek_release)
         self.dur_lbl = ttk.Label(row, text='00:00', style='CardMuted.TLabel', width=7)
         self.dur_lbl.grid(row=0, column=11, padx=(2, 12))
-        ttk.Button(row, text='Prev part', style='Small.TButton',
+        RButton(row, text='Prev part', style='Small.TButton',
                    command=lambda: self.step_part(-1)).grid(row=0, column=12, padx=(0, 4))
-        ttk.Button(row, text='Next part', style='Small.TButton',
+        RButton(row, text='Next part', style='Small.TButton',
                    command=lambda: self.step_part(1)).grid(row=0, column=13)
 
     # ---------- theming ----------
     def _apply_theme(self):
         P = self.P = DARK if self.dark else LIGHT
+        set_palette(P)
         s = self.style
         self.configure(bg=P['bg'])
         s.configure('.', background=P['bg'], foreground=P['fg'], font=self.f_ui,
@@ -1657,8 +1859,8 @@ class Studio(tk.Tk):
             top.destroy()
         row = ttk.Frame(body)
         row.pack(fill='x', pady=(16, 0))
-        ttk.Button(row, text='Delete', command=ok, style='Accent.TButton').pack(side='right')
-        cancel = ttk.Button(row, text='Cancel', command=top.destroy)
+        RButton(row, text='Delete', command=ok, style='Accent.TButton').pack(side='right')
+        cancel = RButton(row, text='Cancel', command=top.destroy)
         cancel.pack(side='right', padx=8)
         cancel.focus_set()
         top.bind('<Escape>', lambda e: top.destroy())
@@ -2254,10 +2456,10 @@ class Studio(tk.Tk):
         top.bind('<Escape>', lambda e: top.destroy())
         row = ttk.Frame(body)
         row.pack(fill='x', pady=(14, 0))
-        ttk.Button(row, text='Replace all', command=replace_all,
+        RButton(row, text='Replace all', command=replace_all,
                    style='Accent.TButton').pack(side='right')
-        ttk.Button(row, text='Find next', command=find_next).pack(side='right', padx=8)
-        ttk.Button(row, text='Close', command=top.destroy).pack(side='left')
+        RButton(row, text='Find next', command=find_next).pack(side='right', padx=8)
+        RButton(row, text='Close', command=top.destroy).pack(side='left')
         self._find_entry.focus_set()
         self._find_entry.selection_range(0, 'end')
         count()
@@ -2409,13 +2611,15 @@ class Studio(tk.Tk):
 
     def _set_run_mode(self, mode):
         self.run_mode.set(mode)
-        self._paint_run_mode()
-        self._save_cfg()
         if mode == 'auto':
-            self.set_status('AUTOMATIC: paste = clean + split if long + generate with the current '
-                            'voice.')
+            # Automatic mode is the hands-free clipboard workflow.
+            self.watch_clip.set(True)
+            self.set_status('AUTOMATIC: clipboard monitoring is on. Copy text in Word or another '
+                            'app; TinyVoca will receive it, generate audio and play it.')
         else:
             self.set_status('MANUAL: you drive. Paste, clean and generate yourself.')
+        self._paint_run_mode()
+        self._save_cfg()
 
     def auto_paste(self):
         """Paste -> full clean -> (split if long) -> generate, using the voice already picked."""
@@ -2585,9 +2789,9 @@ class Studio(tk.Tk):
                 v.set(CLEAN_DEFAULTS[k])
         row = ttk.Frame(body)
         row.pack(fill='x', pady=(14, 0))
-        ttk.Button(row, text='Reset', command=reset).pack(side='left')
-        ttk.Button(row, text='Save', command=save, style='Accent.TButton').pack(side='right')
-        ttk.Button(row, text='Cancel', command=top.destroy).pack(side='right', padx=8)
+        RButton(row, text='Reset', command=reset).pack(side='left')
+        RButton(row, text='Save', command=save, style='Accent.TButton').pack(side='right')
+        RButton(row, text='Cancel', command=top.destroy).pack(side='right', padx=8)
 
     def open_replacements(self):
         top, body = self._dialog('Pronunciation / replacements', 520)
@@ -2609,8 +2813,8 @@ class Studio(tk.Tk):
             top.destroy()
         row = ttk.Frame(body)
         row.pack(fill='x', pady=(12, 0))
-        ttk.Button(row, text='Save', command=save, style='Accent.TButton').pack(side='right')
-        ttk.Button(row, text='Cancel', command=top.destroy).pack(side='right', padx=8)
+        RButton(row, text='Save', command=save, style='Accent.TButton').pack(side='right')
+        RButton(row, text='Cancel', command=top.destroy).pack(side='right', padx=8)
 
     def split_current(self):
         txt = self.text.get('1.0', 'end-1c').strip()
@@ -2661,8 +2865,8 @@ class Studio(tk.Tk):
             self._apply_split(pieces, replace_current, gen_now.get())
         r2 = ttk.Frame(body)
         r2.pack(fill='x', pady=(14, 0))
-        ttk.Button(r2, text='Split', command=go, style='Accent.TButton').pack(side='right')
-        ttk.Button(r2, text='Cancel', command=top.destroy).pack(side='right', padx=8)
+        RButton(r2, text='Split', command=go, style='Accent.TButton').pack(side='right')
+        RButton(r2, text='Cancel', command=top.destroy).pack(side='right', padx=8)
 
     def _apply_split(self, pieces, replace_current, gen_now):
         if not pieces:
@@ -2716,6 +2920,9 @@ class Studio(tk.Tk):
         self.bind_all('<Control-Shift-v>', lambda e: (self.paste_replace(), 'break')[1])
         self.bind_all('<Control-n>', lambda e: (self.paste_new_part(), 'break')[1])
         self.bind_all('<Control-space>', lambda e: (self.toggle_play(), 'break')[1])
+        self.bind_all('<Control-m>', lambda e: (self.toggle_mini(), 'break')[1])
+        self.bind_all('<Control-Shift-g>', lambda e: (self.paste_and_go(), 'break')[1])
+        self.bind_all('<Control-Shift-G>', lambda e: (self.paste_and_go(), 'break')[1])
         self.bind_all('<Alt-Left>', lambda e: (self.skip(-5), 'break')[1])
         self.bind_all('<Alt-Right>', lambda e: (self.skip(5), 'break')[1])
         self.bind_all('<Alt-Shift-Left>', lambda e: (self.skip(-10), 'break')[1])
@@ -2985,10 +3192,32 @@ class Studio(tk.Tk):
 
         def after():
             be.after_job()
-            if self.mode == 'single' and self.player.state == 'stopped' and not self._loading_audio:
-                self._play_part(part, autoplay=False)
+            if not self._start_next_clip_autoplay():
+                if (self.autostart.get() and self.player.state == 'stopped'
+                        and not self._loading_audio):
+                    self._play_part(part, autoplay=True)
+                elif (self.mode == 'single' and self.player.state == 'stopped'
+                      and not self._loading_audio):
+                    self._play_part(part, autoplay=False)
             self._save_session_soon()
         self.ui(after)
+
+    def _start_next_clip_autoplay(self):
+        """Play the next completed clipboard item, preserving copy order."""
+        if self.player.state != 'stopped' or self._loading_audio:
+            return False
+        while self._clip_autoplay_queue:
+            uid = self._clip_autoplay_queue[0]
+            part = next((p for p in self.parts if p.uid == uid), None)
+            if part is None or part.state == 'error':
+                self._clip_autoplay_queue.pop(0)
+                continue
+            if part.state != 'done' or not part.audio:
+                return False
+            self._clip_autoplay_queue.pop(0)
+            self._play_part(part, autoplay=True)
+            return True
+        return False
 
     # ---------- player ----------
     def _play_part(self, part, start=0.0, autoplay=True):
@@ -3148,6 +3377,8 @@ class Studio(tk.Tk):
         self.seek_var.set(0)
         self.time_lbl.configure(text='00:00')
         self._clear_reading()
+        if self._start_next_clip_autoplay():
+            return
         if self.autonext.get() and self.player_part in self.parts:
             i = self.parts.index(self.player_part)
             for p in self.parts[i + 1:]:
@@ -3155,6 +3386,9 @@ class Studio(tk.Tk):
                     self.select_part(p)
                     self._play_part(p)
                     return
+        if self.loop.get() and self.player_part in self.parts:
+            self._play_part(self.player_part)
+            return
         self.set_status('Finished.')
 
     # ---------- thread-safe helpers ----------
@@ -3173,6 +3407,131 @@ class Studio(tk.Tk):
         except Exception:
             traceback.print_exc()
         self.after(80, self._pump)
+
+    # ---------- hands-free workflows ----------
+    def _clipboard_setting_changed(self):
+        if self.watch_clip.get():
+            try:
+                self._clip_last = self.clipboard_get()
+            except tk.TclError:
+                self._clip_last = ''
+            self.set_status('Clipboard watcher is on. Copy text in Word to start reading.')
+        else:
+            self.set_status('Clipboard watcher is off.')
+        self._save_cfg()
+
+    def _clipboard_poll(self):
+        try:
+            if (self.watch_clip.get() or self.run_mode.get() == 'auto') and not self._clip_busy:
+                try:
+                    value = self.clipboard_get()
+                except tk.TclError:
+                    value = ''
+                value = value.strip()
+                if value and value != self._clip_last:
+                    self._clip_last = value
+                    self._update_mini_preview(value, 'Received from clipboard')
+                    self._clip_busy = True
+                    self._ingest_clipboard(value)
+        finally:
+            try:
+                self.after(600, self._clipboard_poll)
+            except tk.TclError:
+                pass
+
+    def _ingest_clipboard(self, value):
+        try:
+            self._sync_part_text()
+            if self.sel and self.sel.state in ('queued', 'generating'):
+                self._new_part('', select=True)
+            if self.sel is None:
+                self._new_part('', select=True)
+            self.sel.text = value
+            self._set_editor_text(value)
+            if self.sel.uid not in self._clip_autoplay_queue:
+                self._clip_autoplay_queue.append(self.sel.uid)
+            self._clip_busy = False
+            self.set_status('Copied text received. Preparing audio ...')
+            self.generate_selected()
+        except Exception as exc:
+            self._clip_busy = False
+            self.set_status(f'Clipboard import failed: {exc}')
+
+    def paste_and_go(self):
+        try:
+            value = self.clipboard_get().strip()
+        except tk.TclError:
+            value = ''
+        if not value:
+            self.set_status('Clipboard is empty.')
+            return
+        self._clip_last = value
+        self._update_mini_preview(value, 'Sent to TinyVoca')
+        self._ingest_clipboard(value)
+
+    def _update_mini_preview(self, value, status=''):
+        """Mirror the latest clipboard text in the floating reader, if it is open."""
+        if self.mini is None or not self.mini.winfo_exists():
+            return
+        try:
+            preview = self.mini_preview
+            if preview is not None and preview.winfo_exists():
+                preview.configure(state='normal')
+                preview.delete('1.0', 'end')
+                preview.insert('1.0', value)
+                preview.configure(state='disabled')
+            if self.mini_status is not None and self.mini_status.winfo_exists():
+                self.mini_status.configure(text=status or 'Waiting for copied text ...')
+        except tk.TclError:
+            pass
+
+    def toggle_mini(self):
+        if self.mini is not None and self.mini.winfo_exists():
+            self.mini.destroy()
+            self.mini = None
+            self.mini_preview = None
+            self.mini_status = None
+            return
+        win = self.mini = tk.Toplevel(self)
+        win.title('TinyVoca Mini Reader')
+        win.geometry('410x290+80+80')
+        win.minsize(300, 190)
+        win.attributes('-topmost', True)
+        win.configure(bg=self.P['bg'])
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(2, weight=1)
+        head = tk.Frame(win, bg=self.P['surface2'], padx=12, pady=8)
+        head.grid(row=0, column=0, sticky='ew')
+        head.columnconfigure(0, weight=1)
+        tk.Label(head, text='TINYVOCA  /  MINI READER', bg=self.P['surface2'],
+                 fg=self.P['fg'], font=('Segoe UI', 9, 'bold')).grid(row=0, column=0, sticky='w')
+        tk.Button(head, text='×', bd=0, bg=self.P['surface2'], fg=self.P['muted'],
+                  activebackground=self.P['surface2'], command=self.toggle_mini).grid(
+                      row=0, column=1, sticky='e')
+        tk.Label(win, text='LIVE CLIPBOARD PREVIEW  •  copied text appears here automatically',
+                 bg=self.P['bg'], fg=self.P['muted'], anchor='w', padx=12).grid(
+                     row=1, column=0, sticky='ew', pady=(8, 4))
+        self.mini_preview = tk.Text(win, height=4, wrap='word', bd=0, padx=10, pady=8,
+                                    bg=self.P['text_bg'], fg=self.P['fg'],
+                                    font=('Segoe UI', 9), state='normal')
+        self.mini_preview.grid(row=2, column=0, sticky='nsew', padx=12, pady=4)
+        initial_text = self.sel.text if self.sel and self.sel.text else ''
+        if initial_text:
+            self.mini_preview.insert('1.0', initial_text)
+        self.mini_preview.configure(state='disabled')
+        self.mini_status = tk.Label(win, text='Waiting for copied text ...',
+                                     bg=self.P['bg'], fg=self.P['muted'],
+                                     anchor='w', padx=12, font=('Segoe UI', 8))
+        self.mini_status.grid(row=3, column=0, sticky='ew', padx=12, pady=(2, 0))
+        row = tk.Frame(win, bg=self.P['bg'], padx=10, pady=8)
+        row.grid(row=4, column=0, sticky='ew')
+        RButton(row, text='Paste & Go', style='Accent.TButton', command=self.paste_and_go).pack(
+            side='left', padx=3)
+        RButton(row, text='Play / Pause', command=self.toggle_play).pack(side='left', padx=3)
+        RButton(row, text='Stop', command=self.stop_play).pack(side='left', padx=3)
+        win.protocol('WM_DELETE_WINDOW', self.toggle_mini)
+        win.bind('<Escape>', lambda _e: self.toggle_mini())
+        self.set_status('Mini reader opened. It can stay above Word while you work.')
 
     # ---------- misc ----------
     def _open_output(self):
@@ -3581,9 +3940,9 @@ class Backend:
         ttk.Label(eng, text='Threads', style='Card.TLabel').grid(row=0, column=0, sticky='w')
         ttk.Spinbox(eng, from_=1, to=cores, textvariable=self.threads_var, width=3,
                     style='Card.TSpinbox', font=self.app.f_ui).grid(row=0, column=1, padx=(8, 14))
-        self.reload_btn = ttk.Button(eng, text='Apply / reload', command=self.reload)
+        self.reload_btn = RButton(eng, text='Apply / reload', command=self.reload)
         self.reload_btn.grid(row=0, column=2, padx=(0, 8))
-        self.bench_btn = ttk.Button(eng, text='Benchmark', command=self.run_benchmark)
+        self.bench_btn = RButton(eng, text='Benchmark', command=self.run_benchmark)
         self.bench_btn.grid(row=0, column=3, sticky='w')
         self.engine_lbl = ttk.Label(eng, text='Engine: loading ...', style='CardMuted.TLabel')
         self.engine_lbl.grid(row=0, column=8, sticky='e')
@@ -3602,7 +3961,7 @@ class Backend:
             row=1, column=5, columnspan=2, sticky='w', padx=(8, 8), pady=(10, 0))
         self.range_lbl = ttk.Label(eng, width=6, style='CardMuted.TLabel')
         self.range_lbl.grid(row=1, column=7, sticky='w', pady=(10, 0))
-        ttk.Button(eng, text='Reset', command=self._reset_voice).grid(
+        RButton(eng, text='Reset', command=self._reset_voice).grid(
             row=1, column=8, sticky='e', pady=(10, 0))
 
         ttk.Label(eng, text='Voice pack', style='Card.TLabel').grid(row=2, column=0, sticky='w',
@@ -3791,7 +4150,7 @@ class Backend:
         t.insert('1.0', body)
         t.configure(state='disabled')
         t.pack()
-        ttk.Button(frame, text='Close', command=top.destroy).pack(pady=(12, 0))
+        RButton(frame, text='Close', command=top.destroy).pack(pady=(12, 0))
 
     # ---- synthesis ----
     def after_job(self):

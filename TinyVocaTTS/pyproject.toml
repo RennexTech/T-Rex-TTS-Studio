@@ -3,14 +3,30 @@ name = "trexstudio-tinyvocatts-studio"
 version = "1.0.0"
 description = "Independent TrexStudio TTS engine"
 requires-python = ">=3.11,<3.12"
+
 dependencies = [
+    "customtkinter",
     "onnxruntime",
     "numpy",
     "soundfile",
     "pygame",
     "huggingface-hub",
     "dizione @ https://github.com/n4ze3m/dizione/archive/refs/heads/main.zip",
+
+    # Voca64 PyTorch runtime
+    "torch==2.8.0",
+    "safetensors>=0.6,<0.8",
+    "designed-voices-tts @ https://github.com/fraunhofer-iem/designed-voices-tts/archive/24bc402df7fdb29adb07e27e4f707edd523788dc.tar.gz",
 ]
 
 [tool.uv]
 package = false
+
+# Voca64 runs on CPU in this application.
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
