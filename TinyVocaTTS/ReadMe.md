@@ -1,9 +1,3 @@
-I added ctk meaning customtkinter verison which is more beautiful.
-
-Just rename it to tiny_voca_studio.py and the existing one to another name, so that you switch between the two depending on what you want to run. 
-
-You can also modify the trex studio to call both files and launch them at once.
-
 # Fixing Tiny Voca Voca64 Dependencies with uv
 
 > **A setup and troubleshooting guide for Trex Studio users**
