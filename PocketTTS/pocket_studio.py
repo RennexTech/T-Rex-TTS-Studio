@@ -694,6 +694,11 @@ class Player:
         self.volume = 0.9
         self.sound = None
         self.path = None
+        self._streaming = False
+        self._stream_finished = False
+        self._stream_pending = []
+        self._stream_cursor = 0.0
+        self._stream_current = 0.0
 
     def _init_mixer(self, sr):
         if self.pg is None:
@@ -716,6 +721,10 @@ class Player:
         self.pcm, self.sr, self.path = pcm, sr, str(path)
         self.duration = len(pcm) / 2 / sr
         self.base = 0.0
+        self._streaming = False
+        self._stream_finished = False
+        self._stream_pending = []
+        self._stream_cursor = self._stream_current = 0.0
 
     def _start(self, pos):
         pos = max(0.0, min(pos, max(0.0, self.duration - 0.05)))
@@ -731,7 +740,53 @@ class Player:
     def play(self, pos=None):
         if not self.loaded:
             return
+        self._streaming = False
         self._start(self.base if pos is None else pos)
+
+    def begin_stream(self, sr):
+        self.stop()
+        self.pcm, self.path, self.sound = b'', None, None
+        self.sr = int(sr)
+        self.duration = 0.0
+        self.base = self._acc = 0.0
+        self._streaming = True
+        self._stream_finished = False
+        self._stream_pending = []
+        self._stream_cursor = 0.0
+        self._stream_current = 0.0
+        self._init_mixer(self.sr)
+
+    def append_stream(self, pcm):
+        if not pcm:
+            return
+        self.pcm += pcm
+        self.duration = len(self.pcm) / 2 / self.sr
+        self._stream_pending.append(pcm)
+        if self.state in ('stopped', 'buffering'):
+            self._play_stream_next()
+
+    def _play_stream_next(self):
+        if not self._stream_pending:
+            self.state = 'stopped' if self._stream_finished else 'buffering'
+            return
+        pcm = self._stream_pending.pop(0)
+        snd = self.pg.mixer.Sound(buffer=pcm)
+        ch = self.pg.mixer.Channel(0)
+        ch.set_volume(self.volume)
+        ch.play(snd)
+        self.sound = snd
+        self._stream_current = len(pcm) / 2 / self.sr
+        self.base = self._stream_cursor
+        self._acc = 0.0
+        self._t0 = time.monotonic()
+        self.state = 'playing'
+
+    def finish_stream(self, path=None):
+        if path:
+            self.path = str(path)
+        self._stream_finished = True
+        if self.state == 'buffering' and not self._stream_pending:
+            self.state = 'stopped'
 
     def pause(self):
         if self.state == 'playing':
@@ -754,6 +809,14 @@ class Player:
             self.play()
 
     def position(self):
+        if self._streaming:
+            if self.state == 'playing':
+                p = self._stream_cursor + min(
+                    self._stream_current,
+                    self._acc + (time.monotonic() - self._t0))
+            else:
+                p = self._stream_cursor + self._acc
+            return max(0.0, min(p, self.duration))
         if self.state == 'playing':
             p = self.base + self._acc + (time.monotonic() - self._t0)
         else:
@@ -789,6 +852,10 @@ class Player:
         self.pcm, self.path, self.sound = b'', None, None
         self.duration = 0.0
         self.base = self._acc = 0.0
+        self._streaming = False
+        self._stream_finished = False
+        self._stream_pending = []
+        self._stream_cursor = self._stream_current = 0.0
 
     def set_volume(self, v):
         self.volume = max(0.0, min(1.0, v))
@@ -800,6 +867,19 @@ class Player:
 
     def poll_ended(self):
         if self.state == 'playing' and not self.pg.mixer.Channel(0).get_busy():
+            if self._streaming:
+                self._stream_cursor += self._stream_current
+                self._stream_current = 0.0
+                if self._stream_pending:
+                    self._play_stream_next()
+                    return False
+                if not self._stream_finished:
+                    self.state = 'buffering'
+                    return False
+                self.state = 'stopped'
+                self.base, self._acc = 0.0, 0.0
+                self._streaming = False
+                return True
             self.state = 'stopped'
             self.base, self._acc = 0.0, 0.0
             return True
@@ -927,6 +1007,7 @@ class Backend:
 
             def failed():
                 app.set_status(f'{self.NAME} failed to load.')
+                self.ready.set()  # release queued jobs so they fail visibly instead of waiting forever
                 messagebox.showerror(f'{self.NAME} load error', err[-1500:])
             app.ui(failed)
         finally:
@@ -1016,6 +1097,13 @@ class Studio(tk.Tk):
         self.ui_q = queue.Queue()
         self.pending = 0
         self.active_job = None
+        self.pending_model = None
+        self._stream_token = 0
+        self._stream_part = None
+        self._clip_last = None
+        self._clip_after = None
+        self._clip_sequence = []       # clipboard-captured parts, in copy order
+        self._clip_played = set()
         self._save_after = None
         self._dragging = False
         self._hl_idx = None
@@ -1055,6 +1143,8 @@ class Studio(tk.Tk):
         self.remember = tk.BooleanVar(value=bool(self.cfg.get('remember', True)))
         self.volume = tk.DoubleVar(value=float(self.cfg.get('volume', 0.9)))
         self.seek_var = tk.DoubleVar(value=0.0)
+        self.clip_watch = tk.BooleanVar(value=bool(self.cfg.get('clip_watch', False)))
+        self.loop_playback = tk.BooleanVar(value=bool(self.cfg.get('loop_playback', False)))
         self.menus = []
 
         self._build_ui()
@@ -1069,6 +1159,7 @@ class Studio(tk.Tk):
         threading.Thread(target=self._worker, daemon=True).start()
         self.after(80, self._pump)
         self.after(200, self._tick)
+        self.after(250, self._clipboard_tick)
         self.backend.start()
 
     @staticmethod
@@ -1086,7 +1177,8 @@ class Studio(tk.Tk):
                 mp3=self.mp3.get(), auto_clean=self.auto_clean.get(),
                 replace_old=self.replace_old.get(), follow=self.follow.get(),
                 autonext=self.autonext.get(), remember=self.remember.get(),
-                volume=round(self.volume.get(), 2), output=str(self.out_dir))
+                volume=round(self.volume.get(), 2), output=str(self.out_dir),
+                clip_watch=self.clip_watch.get(), loop_playback=self.loop_playback.get())
             SETTINGS_FILE.write_text(json.dumps(self.cfg, indent=2), encoding='utf-8')
         except Exception:
             pass
@@ -1177,8 +1269,9 @@ class Studio(tk.Tk):
         mmn.add_separator()
         mmn.add_command(label='Keyboard shortcuts', command=self._show_shortcuts)
         self.main_menu.configure(postcommand=self._refresh_menus)
-        ttk.Menubutton(head, text='Menu', menu=self.main_menu, style='Ghost.TMenubutton').grid(
-            row=0, column=5)
+        self.menu_btn = ttk.Menubutton(head, text='Menu', menu=self.main_menu,
+                                       style='Ghost.TMenubutton')
+        self.menu_btn.grid(row=0, column=5)
 
         self.accent_line = tk.Frame(self, height=3)
         self.accent_line.grid(row=1, column=0, sticky='ew')
@@ -1361,8 +1454,13 @@ class Studio(tk.Tk):
         ttk.Checkbutton(opts, text='Replace old audio when regenerating',
                         variable=self.replace_old, style='Card.TCheckbutton').grid(
             row=0, column=2, padx=(18, 0))
+        self.clip_check = ttk.Checkbutton(
+            opts, text='Clipboard → queue & speak', variable=self.clip_watch,
+            style='Card.TCheckbutton', command=self._toggle_clip_watch)
+        self.clip_check.grid(row=0, column=3, padx=(18, 0))
 
         meta = ttk.Frame(e)
+        self.meta_frame = meta
         meta.grid(row=1, column=0, sticky='ew', pady=(0, 4))
         meta.columnconfigure(0, weight=1)
         self.part_lbl = ttk.Label(meta, style='H.TLabel')
@@ -1398,6 +1496,7 @@ class Studio(tk.Tk):
         self.ctx.add_command(label='Select all', command=self._select_all)
 
         act = ttk.Frame(e)
+        self.action_frame = act
         act.grid(row=3, column=0, sticky='ew', pady=(8, 0))
         act.columnconfigure(5, weight=1)
         self.paste_menu = tk.Menu(self, tearoff=0)
@@ -1465,12 +1564,15 @@ class Studio(tk.Tk):
                         style='Card.TCheckbutton', command=self._save_cfg).grid(row=0, column=1)
         ttk.Checkbutton(top, text='Auto-play next part', variable=self.autonext,
                         style='Card.TCheckbutton', command=self._save_cfg).grid(
-            row=0, column=2, padx=(14, 18))
-        ttk.Label(top, text='Volume', style='CardMuted.TLabel').grid(row=0, column=3)
+            row=0, column=2, padx=(14, 10))
+        ttk.Checkbutton(top, text='Loop', variable=self.loop_playback,
+                        style='Card.TCheckbutton', command=self._save_cfg).grid(
+            row=0, column=3, padx=(0, 14))
+        ttk.Label(top, text='Volume', style='CardMuted.TLabel').grid(row=0, column=4)
         ttk.Scale(top, from_=0, to=1, variable=self.volume, length=100,
                   style='Card.Horizontal.TScale',
                   command=lambda v: self.player.set_volume(float(v))).grid(
-            row=0, column=4, padx=(8, 0))
+            row=0, column=5, padx=(8, 0))
 
         row = ttk.Frame(pl, style='CardInner.TFrame')
         row.grid(row=1, column=0, sticky='ew', pady=(8, 0))
@@ -1647,14 +1749,38 @@ class Studio(tk.Tk):
 
     def _apply_mode(self):
         shown = str(self.side) in self.paned.panes()
-        if self.mode == 'parts' and not shown:
+        single = self.mode == 'single'
+        if not single and not shown:
             self.paned.add(self.side, before=self.editor, width=330, minsize=250,
                            stretch='never')
-        elif self.mode == 'single' and shown:
+        elif single and shown:
             self.paned.forget(self.side)
-        self.mode_btn.configure(text='Switch to single view' if self.mode == 'parts'
-                                else 'Switch to parts view')
+
+        self.mode_btn.configure(text='Parts view' if single else 'Single view')
+        if single:
+            self.seg_manual.grid_remove()
+            self.seg_auto.grid_remove()
+            self.theme_btn.grid_remove()
+            self.menu_btn.grid_remove()
+            self.meta_frame.grid_remove()
+            for widget in self.action_frame.winfo_children()[:4]:
+                widget.grid_remove()
+            # Keep the reading surface dominant; clipboard monitoring replaces manual paste flow.
+            self.geometry('980x760')
+            self.minsize(720, 560)
+            self.set_status('Single view: copy in Word and Pocket Studio will replace and read it.')
+        else:
+            self.seg_manual.grid()
+            self.seg_auto.grid()
+            self.theme_btn.grid()
+            self.menu_btn.grid()
+            self.meta_frame.grid()
+            for widget in self.action_frame.winfo_children()[:4]:
+                widget.grid()
+            self.geometry('1220x860')
+            self.minsize(1100, 700)
         self._update_counts()
+        self._save_cfg()
 
     # ---------- Manual / Automatic ----------
     def set_run_mode(self, mode):
@@ -1717,6 +1843,107 @@ class Studio(tk.Tk):
             part = self._new_part(txt, index=i)
         if self.generate_part(part, quiet=True):
             self.set_status('Automatic: cleaned and queued.  ' + report_text(rep))
+        self._save_session_soon()
+
+    def _toggle_clip_watch(self):
+        # Do not force a view change: clipboard capture supports both workflows.
+        self._clip_last = self._clip()
+        self._save_cfg()
+        if self.clip_watch.get():
+            self.set_status('Clipboard monitoring on. Copy in Word: Single View replaces; Parts View queues.')
+            if self.mode == 'parts':
+                self._clip_sequence = [p for p in self._clip_sequence if p in self.parts]
+                self._clip_played.intersection_update(p.uid for p in self.parts)
+        else:
+            self.set_status('Clipboard monitoring off.')
+
+    def _clipboard_tick(self):
+        try:
+            if self.clip_watch.get():
+                try:
+                    clip = self.clipboard_get()
+                except tk.TclError:
+                    clip = ''
+                if self._clip_last is None:
+                    self._clip_last = clip
+                elif clip and clip.strip() and clip != self._clip_last:
+                    self._clip_last = clip
+                    if self.mode == 'single':
+                        self._single_clipboard_submit(clip)
+                    else:
+                        self._parts_clipboard_submit(clip)
+        except tk.TclError:
+            pass
+        finally:
+            if self.winfo_exists():
+                self._clip_after = self.after(250, self._clipboard_tick)
+
+    def _parts_clipboard_submit(self, raw):
+        rep = {}
+        txt = clean_text(raw, self.clean_opts, finish=True, report=rep,
+                         repl=self.cfg.get('replacements', ''))
+        if not txt.strip():
+            self.set_status('Clipboard contained no speakable text.')
+            return
+
+        # Parts mode is append-only for clipboard captures: never replace earlier notes.
+        self._sync_part_text()
+        part = self._new_part(txt, select=True)
+        self._clip_sequence.append(part)
+        if self.generate_part(part, quiet=True):
+            self.set_status(f'Clipboard part {len(self._clip_sequence)} queued. Copy the next section whenever ready.')
+        else:
+            self._clip_sequence = [p for p in self._clip_sequence if p is not part]
+            self.set_status('Clipboard text was added as a part, but could not be queued.')
+        self._save_session_soon()
+        self._maybe_start_clip_playback()
+
+    def _maybe_start_clip_playback(self):
+        """Start the next captured part only when the current audio has ended."""
+        if not (self.clip_watch.get() and self.mode == 'parts'):
+            return
+        if self._loading_audio or self.player.state in ('playing', 'paused', 'buffering'):
+            return
+        for part in self._clip_sequence:
+            if part not in self.parts or part.uid in self._clip_played:
+                continue
+            if part.state in ('queued', 'generating'):
+                return  # wait; the worker completion callback will try again
+            if part.state == 'done' and part.audio and Path(part.audio).exists():
+                self._clip_played.add(part.uid)
+                self.select_part(part)
+                self._play_part(part, autoplay=True)
+                return
+            # Failed/cleared parts are skipped without blocking later captures.
+            self._clip_played.add(part.uid)
+
+    def _single_clipboard_submit(self, raw):
+        rep = {}
+        txt = clean_text(raw, self.clean_opts, finish=True, report=rep,
+                         repl=self.cfg.get('replacements', ''))
+        if not txt.strip():
+            self.set_status('Clipboard contained no speakable text.')
+            return
+
+        # A new Word copy supersedes the previous single-view session.
+        self.cancel_all()
+        self.player.unload()
+        self._stream_part = None
+        for old in list(self.parts):
+            if old.audio:
+                try:
+                    Path(old.audio).unlink(missing_ok=True)
+                except OSError:
+                    pass
+        for iid in self.tree.get_children():
+            self.tree.delete(iid)
+        self.parts.clear()
+        self.sel = None
+        part = self._new_part(txt)
+        self._set_editor_text(txt)
+        self.set_status('New clipboard text received. Preparing speech ...')
+        if self.generate_part(part, quiet=True):
+            self.set_status('Clipboard received. Generating and streaming speech ...')
         self._save_session_soon()
 
     def voice_id(self):
@@ -2544,7 +2771,9 @@ class Studio(tk.Tk):
         return txt
 
     def _on_paste(self, event=None):
-        if self.run_mode == 'auto':
+        if self.mode == 'single':
+            self._single_clipboard_submit(self._clip())
+        elif self.run_mode == 'auto':
             self.auto_paste()
         else:
             self.paste_cursor()
@@ -2901,6 +3130,15 @@ class Studio(tk.Tk):
             self._set_editor_text(text)
         job = Job(part, text, self.voice_id(), round(self.speed.get(), 2),
                   bool(self.mp3.get() and self.ffmpeg))
+        if self.mode == 'single':
+            self._stream_token += 1
+            job.stream_token = self._stream_token
+            self._stream_part = part
+            self.player.unload()
+            self.player_part = part
+            self.now_lbl.configure(text='Preparing live audio ...')
+            self.seek.configure(to=1)
+            self.seek_var.set(0)
         part.job, part.state, part.progress, part.error = job, 'queued', 0.0, ''
         if self.pending == 0:
             self._batch_total = self._batch_done = 0
@@ -2914,8 +3152,6 @@ class Studio(tk.Tk):
         if not quiet:
             self.set_status('Queued.')
         if self.mode == 'single' and part is self.sel:
-            self._sync_part_text()
-            self._new_part('', index=self.parts.index(part) + 1)
             self.text.focus_set()
         return True
 
@@ -2932,9 +3168,49 @@ class Studio(tk.Tk):
             self.cancel_part(self.sel)
 
     def cancel_all(self):
+        self._clip_sequence.clear()
+        self._clip_played.clear()
+        if self.active_job:
+            self.active_job.cancel.set()
+        self._stream_token += 1
+        self._stream_part = None
+        # Remove waiting jobs immediately instead of making the worker walk a stale queue.
+        removed = 0
+        while True:
+            try:
+                job = self.jobs_q.get_nowait()
+            except queue.Empty:
+                break
+            job.cancel.set()
+            if job.part.state in ('queued', 'generating'):
+                job.part.state = 'idle'
+                job.part.progress = 0.0
+                job.part.eta = ''
+            removed += 1
+            self.pending = max(0, self.pending - 1)
+            self.ui(lambda p=job.part: self._refresh_row(p))
+        active_part = self.active_job.part if self.active_job else None
         for p in self.parts:
-            self.cancel_part(p)
-        self.set_status('Cancelled the queue.')
+            if p.job and p.state in ('queued', 'generating'):
+                p.job.cancel.set()
+                if p is not active_part:
+                    p.state = 'idle'
+                    p.progress = 0.0
+                    p.eta = ''
+        if self.player._streaming:
+            self.player.stop()
+            self.player._stream_pending.clear()
+            self.player._stream_finished = True
+            self.player._streaming = False
+        self._update_counts()
+        self._update_progress_ui()
+        if self.pending == 0 and self.pending_model:
+            model_id = self.pending_model
+            self.pending_model = None
+            self.cfg[MODEL_CFG_KEY] = model_id
+            self._save_cfg()
+            self.backend.start()
+        self.set_status('Cancellation requested. The current model call will finish safely; queued work was cleared.')
 
     def _update_progress_ui(self):
         p = self.sel
@@ -2961,6 +3237,7 @@ class Studio(tk.Tk):
         while True:
             job = self.jobs_q.get()
             part = job.part
+            self.active_job = job
             try:
                 if job.cancel.is_set():
                     continue
@@ -2972,13 +3249,22 @@ class Studio(tk.Tk):
                 part.state, part.error = 'error', str(e) or repr(e)
                 self.set_status('Generation failed (double-click the part for details).')
             finally:
-                def fin(part=part):
+                def fin(part=part, job=job):
                     self.pending = max(0, self.pending - 1)
                     self._batch_done += 1
+                    if self.active_job is job:
+                        self.active_job = None
                     self._refresh_row(part)
                     if part is self.sel:
                         self._update_progress_ui()
                     self._update_counts()
+                    self._maybe_start_clip_playback()
+                    if self.pending == 0 and self.pending_model:
+                        model_id = self.pending_model
+                        self.pending_model = None
+                        self.cfg[MODEL_CFG_KEY] = model_id
+                        self._save_cfg()
+                        self.backend.start()
                 self.ui(fin)
 
     def _pick_number(self, part):
@@ -3010,6 +3296,8 @@ class Studio(tk.Tk):
             raise RuntimeError('No speakable text found.')
         total = sum(len(c.text) for c in chunks)
         pcm, mp, t, sr, done = [], [], 0.0, None, 0
+        stream_buf, stream_count = [], 0
+        stream_token = getattr(job, 'stream_token', None)
         for i, c in enumerate(chunks):
             if job.cancel.is_set():
                 raise Cancelled()
@@ -3023,8 +3311,17 @@ class Studio(tk.Tk):
             dur = len(data) / 2 / sr
             last = i == len(chunks) - 1
             gap = 0.35 if last else (0.30 if c.para_end else 0.12)
+            gap_pcm = b'\x00\x00' * int(sr * gap)
             pcm.append(data)
-            pcm.append(b'\x00\x00' * int(sr * gap))
+            pcm.append(gap_pcm)
+            if stream_token is not None:
+                stream_buf.extend((data, gap_pcm))
+                stream_count += 1
+                if stream_count >= 2:
+                    batch_pcm = b''.join(stream_buf)
+                    self.ui(lambda p=part, tok=stream_token, batch=batch_pcm, rate=sr:
+                            self._stream_append(p, tok, batch, rate))
+                    stream_buf, stream_count = [], 0
             mp.append((t, t + dur + gap, c.a, c.b))
             t += dur + gap
             done += len(c.text)
@@ -3039,6 +3336,10 @@ class Studio(tk.Tk):
             raise Cancelled()
         if sr is None:
             raise RuntimeError('No speakable text found.')
+        if stream_token is not None and stream_buf:
+            batch_pcm = b''.join(stream_buf)
+            self.ui(lambda p=part, tok=stream_token, batch=batch_pcm, rate=sr:
+                    self._stream_append(p, tok, batch, rate))
         audio = b''.join(pcm)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         num = self._pick_number(part)
@@ -3046,6 +3347,12 @@ class Studio(tk.Tk):
         wav = self.out_dir / f'{stem}.wav'
         write_wav(wav, audio, sr)
         final, note = wav, ''
+        if job.cancel.is_set():
+            try:
+                wav.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise Cancelled()
         if job.mp3 and self.ffmpeg:
             self.set_status('Encoding MP3 ...')
             mp3 = wav.with_suffix('.mp3')
@@ -3057,6 +3364,12 @@ class Studio(tk.Tk):
                 final = mp3
             except Exception:
                 note = ' (MP3 failed, kept WAV)'
+        if job.cancel.is_set():
+            try:
+                final.unlink(missing_ok=True)
+            except OSError:
+                pass
+            raise Cancelled()
         old = part.audio
         if (self.replace_old.get() and old and Path(old).exists() and Path(old) != final
                 and Path(old).parent == self.out_dir):
@@ -3070,11 +3383,46 @@ class Studio(tk.Tk):
         part.state, part.progress = 'done', 1.0
         self.set_status(f'Saved {final.name}{note}')
 
+        if stream_token is not None:
+            self.ui(lambda p=part, tok=stream_token, path=final:
+                    self._stream_finish(p, tok, path))
+
         def after():
-            if self.mode == 'single' and self.player.state == 'stopped' and not self._loading_audio:
-                self._play_part(part, autoplay=False)
+            if stream_token is None and self.mode == 'single':
+                self._play_part(part, autoplay=True)
             self._save_session_soon()
         self.ui(after)
+
+    def _stream_append(self, part, token, pcm, sr):
+        if token != self._stream_token or part is not self._stream_part:
+            return
+        try:
+            if not self.player._streaming or self.player.sr != sr:
+                self.player.begin_stream(sr)
+            self.player.append_stream(pcm)
+            self.player_part = part
+            self.now_lbl.configure(text=f'Live reading · {self.voice_id()}')
+            self.dur_lbl.configure(text=fmt_time(self.player.duration))
+            self.seek.configure(to=max(1.0, self.player.duration))
+            if self.player.state == 'playing':
+                self.set_status('Reading while the next batch generates ...')
+        except Exception as e:
+            self.set_status(f'Live playback unavailable: {e}')
+
+    def _stream_finish(self, part, token, path):
+        if token != self._stream_token or part is not self._stream_part:
+            return
+        was_buffering = self.player.state == 'buffering'
+        self.player.finish_stream(path)
+        self.player_part = part
+        self.now_lbl.configure(text=f'{Path(path).name}  ·  {self.voice_id()}')
+        self.dur_lbl.configure(text=fmt_time(self.player.duration))
+        self.seek.configure(to=max(1.0, self.player.duration))
+        self.set_status('Generation complete. Reading audio ...' if self.player.state == 'playing'
+                        else 'Audio ready. Press Play.')
+        if was_buffering and self.player.state == 'stopped':
+            self._on_play_end()
+        self._save_session_soon()
 
     def _play_part(self, part, start=0.0, autoplay=True):
         if not part.audio or not Path(part.audio).exists():
@@ -3132,10 +3480,16 @@ class Studio(tk.Tk):
 
     def stop_play(self):
         self.player.stop()
+        if self.player._streaming:
+            self.player._stream_pending.clear()
+            self.player._stream_finished = True
+            self.player._streaming = False
         self._clear_reading()
 
     def skip(self, delta):
-        if self.player.loaded:
+        if self.player._streaming:
+            self.set_status('Seeking is available after the live stream finishes.')
+        elif self.player.loaded:
             self.player.skip(delta)
         elif self.sel and self.sel.audio:
             self._play_part(self.sel, autoplay=False)
@@ -3170,7 +3524,7 @@ class Studio(tk.Tk):
 
     def _seek_release(self, event):
         self._dragging = False
-        if self.player.loaded:
+        if self.player.loaded and not self.player._streaming:
             self.player.seek(self._seek_frac(event) * self.player.duration)
         return 'break'
 
@@ -3204,7 +3558,8 @@ class Studio(tk.Tk):
                 if not self._dragging:
                     self.seek_var.set(pos)
                     self.time_lbl.configure(text=fmt_time(pos))
-                self.play_btn.configure(text='Pause' if pl.state == 'playing' else 'Play')
+                self.play_btn.configure(text='Pause' if pl.state == 'playing' else
+                                        ('Buffering' if pl.state == 'buffering' else 'Play'))
                 if pl.poll_ended():
                     self._on_play_end()
                 self._update_reading(pos)
@@ -3232,6 +3587,13 @@ class Studio(tk.Tk):
         self.seek_var.set(0)
         self.time_lbl.configure(text='00:00')
         self._clear_reading()
+        if self.loop_playback.get() and self.player_part and self.player_part.audio:
+            self._play_part(self.player_part, autoplay=True)
+            self.set_status('Looping audio.')
+            return
+        if self.clip_watch.get() and self.mode == 'parts':
+            self._maybe_start_clip_playback()
+            return
         if self.autonext.get() and self.player_part in self.parts:
             i = self.parts.index(self.player_part)
             for p in self.parts[i + 1:]:
@@ -3288,20 +3650,26 @@ class Studio(tk.Tk):
         i = self.model_box.current()
         if not 0 <= i < len(ids) or ids[i] == old:
             return
-        if self.pending or self.backend.loading:
-            messagebox.showinfo('Busy', 'Wait until the queue is empty and the model has '
-                                        'finished loading, then switch.')
+        if self.backend.loading:
+            messagebox.showinfo('Model loading', 'The current model is still loading. Try again shortly.')
             self.model_box.current(ids.index(old) if old in ids else 0)
+            return
+        if self.pending:
+            self.pending_model = ids[i]
+            self.cancel_all()
+            self.set_status('Model switch queued. Current synthesis will stop at the next safe boundary.')
             return
         self.cfg[MODEL_CFG_KEY] = ids[i]
         self._save_cfg()
         self.backend.start()
 
     def _on_int8(self):
-        if self.pending or self.backend.loading:
-            messagebox.showinfo('Busy', 'Wait until the queue is empty and the model has '
-                                        'finished loading, then switch.')
+        if self.backend.loading:
             self.int8.set(bool(self.cfg.get('pocket_int8', False)))
+            return
+        if self.pending:
+            self.int8.set(bool(self.cfg.get('pocket_int8', False)))
+            messagebox.showinfo('Busy', 'Cancel the current generation before changing int8.')
             return
         self.cfg['pocket_int8'] = bool(self.int8.get())
         self._save_cfg()
