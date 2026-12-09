@@ -24,16 +24,16 @@ TITLE_FONT = ('Georgia', 20, 'bold', 'italic')
 TEXT_FONT = ('Georgia', 12)
 
 DARK = dict(
-    bg='#171014', surface='#211720', surface2='#2e1f29', border='#4a3140',
-    fg='#f5e9ec', muted='#a88e99', accent='#e11d48', accent_hover='#fb4d73',
-    accent_fg='#fff5f6', text_bg='#120c0f', select='#5c2233', hl='#4d3a12',
-    ok='#4ade80', err='#f87171', warn='#facc15',
+    bg='#141112', surface='#1D1719', surface2='#292023', border='#423237',
+    fg='#F5ECEE', muted='#B8A1A7', accent='#FF5C5C', accent_hover='#FF7A7A',
+    accent_fg='#1A0808', text_bg='#0E0B0C', select='#4A2227', hl='#36191D',
+    ok='#FFA69E', err='#FF4D4D', warn='#FF8FA3',
 )
 LIGHT = dict(
-    bg='#fbf3f4', surface='#ffffff', surface2='#f6e6ea', border='#e3c8d0',
-    fg='#2b1218', muted='#8a6a75', accent='#be123c', accent_hover='#9f1239',
-    accent_fg='#ffffff', text_bg='#fffdfc', select='#f3d3dc', hl='#fef08a',
-    ok='#15803d', err='#b91c1c', warn='#a16207',
+    bg='#FBF5F6', surface='#FFFFFF', surface2='#F3E7E9', border='#DFC7CC',
+    fg='#261518', muted='#7A5C62', accent='#C83232', accent_hover='#A92424',
+    accent_fg='#FFFFFF', text_bg='#FFFFFF', select='#F7D6DC', hl='#FDE9EC',
+    ok='#B84A39', err='#9E1B1B', warn='#D15A3E',
 )
 
 import bisect
@@ -1084,13 +1084,18 @@ class Studio(tk.Tk):
         self.remember = tk.BooleanVar(value=bool(self.cfg.get('remember', True)))
         self.autostart = tk.BooleanVar(value=bool(self.cfg.get('autostart', False)))
         self.loop = tk.BooleanVar(value=bool(self.cfg.get('loop', False)))
-        self.watch_clip = tk.BooleanVar(
-            value=bool(self.cfg.get('watch_clip', False)) or self.run_mode.get() == 'auto')
+        clip_default = self.run_mode.get() == 'auto'
+        clip_initial = (bool(self.cfg.get('watch_clip', clip_default))
+                        if self.cfg.get('clip_watch_user_set', False) else clip_default)
+        self.watch_clip = tk.BooleanVar(value=clip_initial)
+        self.clip_ask = tk.BooleanVar(value=bool(self.cfg.get('clip_ask', True)))
+        self._clip_prompt = None
+        self._clip_prompt_text = None
         self.on_top = tk.BooleanVar(value=bool(self.cfg.get('on_top', False)))
         self.mini = None
         self.mini_preview = None
         self.mini_status = None
-        self._clip_last = ''
+        self._clip_last = None
         self._clip_busy = False
         self._clip_autoplay_queue = []
         self.volume = tk.DoubleVar(value=float(self.cfg.get('volume', 0.9)))
@@ -1132,7 +1137,9 @@ class Studio(tk.Tk):
                 autonext=self.autonext.get(), remember=self.remember.get(),
                 volume=round(self.volume.get(), 2), output=str(self.out_dir),
                 autostart=self.autostart.get(), loop=self.loop.get(),
-                watch_clip=self.watch_clip.get(), on_top=self.on_top.get())
+                watch_clip=self.watch_clip.get(), clip_ask=self.clip_ask.get(),
+                clip_watch_user_set=bool(self.cfg.get('clip_watch_user_set', False)),
+                on_top=self.on_top.get())
             self.backend.save_settings(self.cfg)
             SETTINGS_FILE.write_text(json.dumps(self.cfg, indent=2), encoding='utf-8')
         except Exception:
@@ -1152,6 +1159,7 @@ class Studio(tk.Tk):
         self._sync_part_text()
         self._save_cfg()
         self._save_session(force=True)
+        self._dismiss_clip_prompt()
         if self.mini is not None:
             try:
                 self.mini.destroy()
@@ -1217,9 +1225,14 @@ class Studio(tk.Tk):
                         command=self._save_cfg).grid(row=0, column=6, padx=(0, 7))
         ttk.Checkbutton(head, text='Loop', variable=self.loop,
                         command=self._save_cfg).grid(row=0, column=7, padx=(0, 7))
-        ttk.Checkbutton(head, text='Clipboard', variable=self.watch_clip,
+        ttk.Checkbutton(head, text='Clipboard Grab', variable=self.watch_clip,
                         command=self._clipboard_setting_changed).grid(row=0, column=8,
-                                                                       padx=(0, 7))
+                                                                       padx=(0, 6))
+        ttk.Checkbutton(head, text='Ask', variable=self.clip_ask,
+                        command=self._on_clip_ask_toggle).grid(row=0, column=9,
+                                                               padx=(0, 5))
+        RButton(head, text='Ask…', command=self._ask_current_clipboard,
+                style='Ghost.TButton').grid(row=0, column=10, padx=(0, 7))
         self.main_menu = tk.Menu(self, tearoff=0)
         self.menus.append(self.main_menu)
         mmn = self.main_menu
@@ -1242,7 +1255,7 @@ class Studio(tk.Tk):
         mmn.add_command(label='Keyboard shortcuts', command=self._show_shortcuts)
         self.main_menu.configure(postcommand=self._refresh_menus)
         ttk.Menubutton(head, text='Menu', menu=self.main_menu, style='Ghost.TMenubutton').grid(
-            row=0, column=9)
+            row=0, column=11)
 
         self.accent_line = tk.Frame(self, height=3)
         self.accent_line.grid(row=1, column=0, sticky='ew')
@@ -2597,8 +2610,13 @@ class Studio(tk.Tk):
         return txt
 
     def _on_paste(self, event=None):
-        if self.run_mode.get() == 'auto':
-            self.auto_paste()
+        if self.run_mode.get() == 'auto' and self.watch_clip.get():
+            raw = self._clip()
+            if raw and raw.strip():
+                if self.clip_ask.get():
+                    self._ask_read_clipboard(raw)
+                else:
+                    self._ingest_clipboard(raw)
         else:
             self.paste_cursor()
         return 'break'
@@ -2612,12 +2630,13 @@ class Studio(tk.Tk):
     def _set_run_mode(self, mode):
         self.run_mode.set(mode)
         if mode == 'auto':
-            # Automatic mode is the hands-free clipboard workflow.
-            self.watch_clip.set(True)
-            self.set_status('AUTOMATIC: clipboard monitoring is on. Copy text in Word or another '
-                            'app; TinyVoca will receive it, generate audio and play it.')
+            self.set_status('AUTOMATIC: clipboard grab is ' + ('on. ' if self.watch_clip.get() else 'off. ') +
+                            ('Copies will ask before reading.' if self.clip_ask.get() else
+                             'Copies will be read automatically.') if self.watch_clip.get() else
+                            'AUTOMATIC: clipboard grab is off.')
         else:
-            self.set_status('MANUAL: you drive. Paste, clean and generate yourself.')
+            self.set_status('MANUAL: clipboard grab is ' + ('on; copies are imported, not read.'
+                            if self.watch_clip.get() else 'off.'))
         self._paint_run_mode()
         self._save_cfg()
 
@@ -3410,29 +3429,128 @@ class Studio(tk.Tk):
 
     # ---------- hands-free workflows ----------
     def _clipboard_setting_changed(self):
+        self.cfg['clip_watch_user_set'] = True
+        try:
+            self._clip_last = self.clipboard_get()
+        except tk.TclError:
+            self._clip_last = ''
         if self.watch_clip.get():
-            try:
-                self._clip_last = self.clipboard_get()
-            except tk.TclError:
-                self._clip_last = ''
-            self.set_status('Clipboard watcher is on. Copy text in Word to start reading.')
+            self.set_status('Clipboard grab on. ' +
+                            ('Copies will ask before reading.' if self.clip_ask.get() and self.run_mode.get() == 'auto'
+                             else 'Copies will be read automatically.' if self.run_mode.get() == 'auto'
+                             else 'Manual mode imports copies without generating audio.'))
         else:
-            self.set_status('Clipboard watcher is off.')
+            self._dismiss_clip_prompt()
+            self.set_status('Clipboard grab off.')
         self._save_cfg()
+
+    def _on_clip_ask_toggle(self):
+        self._save_cfg()
+        if self.run_mode.get() == 'auto':
+            self.set_status('Clipboard copies will ' + ('ask before reading.' if self.clip_ask.get()
+                                                         else 'be read automatically.'))
+
+    def _ask_current_clipboard(self):
+        raw = self._clip()
+        if raw and raw.strip():
+            self._ask_read_clipboard(raw, manual_request=True)
+        else:
+            self.set_status('There is no text in the clipboard to ask about.')
+
+    def _dismiss_clip_prompt(self):
+        win = self._clip_prompt
+        self._clip_prompt = None
+        self._clip_prompt_text = None
+        if win is not None:
+            try:
+                if win.winfo_exists():
+                    win.destroy()
+            except tk.TclError:
+                pass
+
+    def _ask_read_clipboard(self, raw, manual_request=False):
+        if self._clip_prompt is not None:
+            self._dismiss_clip_prompt()
+        self._clip_prompt_text = raw
+        win = tk.Toplevel(self)
+        self._clip_prompt = win
+        win.title('TinyVoca · Clipboard')
+        win.resizable(False, False)
+        win.attributes('-topmost', True)
+        win.configure(bg=self.P['surface'])
+        win.protocol('WM_DELETE_WINDOW', self._dismiss_clip_prompt)
+        outer = tk.Frame(win, bg=self.P['surface'], padx=16, pady=13)
+        outer.pack(fill='both', expand=True)
+        tk.Label(outer, text='Read copied text?', bg=self.P['surface'], fg=self.P['fg'],
+                 font=self.f_bold, anchor='w').pack(fill='x')
+        preview = re.sub(r'\s+', ' ', raw).strip()
+        if len(preview) > 170:
+            preview = preview[:167].rstrip() + '...'
+        tk.Label(outer, text=preview or '(empty clipboard)', bg=self.P['surface2'],
+                 fg=self.P['muted'], font=self.f_small, justify='left', anchor='w',
+                 wraplength=350, padx=9, pady=8).pack(fill='x', pady=(9, 12))
+        actions = tk.Frame(outer, bg=self.P['surface'])
+        actions.pack(fill='x')
+        def choose(yes):
+            captured = self._clip_prompt_text
+            self._dismiss_clip_prompt()
+            if yes and captured:
+                if self.run_mode.get() == 'auto':
+                    self._ingest_clipboard(captured)
+                else:
+                    self._manual_clipboard_import(captured)
+            elif not yes:
+                self.set_status('Clipboard copy ignored.')
+        tk.Button(actions, text='No, dismiss', command=lambda: choose(False),
+                  bg=self.P['surface2'], fg=self.P['fg'], activebackground=self.P['border'],
+                  activeforeground=self.P['fg'], relief='flat', bd=0, padx=13, pady=7,
+                  font=self.f_ui, cursor='hand2').pack(side='right')
+        tk.Button(actions, text='Yes, read it', command=lambda: choose(True),
+                  bg=self.P['accent'], fg=self.P['accent_fg'], activebackground=self.P['accent_hover'],
+                  activeforeground=self.P['accent_fg'], relief='flat', bd=0, padx=15, pady=7,
+                  font=self.f_bold, cursor='hand2').pack(side='right', padx=(0, 8))
+        win.update_idletasks()
+        width, height = win.winfo_reqwidth(), win.winfo_reqheight()
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        win.geometry(f'{width}x{height}+{max(8, sw-width-24)}+{max(8, sh-height-90)}')
+        win.lift()
+        self.set_status('Clipboard detected. Waiting for your confirmation.')
+
+    def _manual_clipboard_import(self, raw):
+        rep = {}
+        txt = clean_text(raw, self.clean_opts, finish=True, report=rep,
+                         repl=self.cfg.get('replacements', ''))
+        if not txt.strip():
+            self.set_status('Clipboard contained no speakable text.')
+            return
+        self._sync_part_text()
+        if self._blank_selected():
+            self._set_editor_text(txt)
+        else:
+            self._new_part(txt, select=True)
+        self.set_status('Clipboard imported in Manual mode. Press Generate when ready.')
+        self._save_session_soon()
 
     def _clipboard_poll(self):
         try:
-            if (self.watch_clip.get() or self.run_mode.get() == 'auto') and not self._clip_busy:
+            if self.watch_clip.get() and not self._clip_busy:
                 try:
                     value = self.clipboard_get()
                 except tk.TclError:
                     value = ''
                 value = value.strip()
-                if value and value != self._clip_last:
+                if self._clip_last is None:
+                    self._clip_last = value
+                elif value and value != self._clip_last:
                     self._clip_last = value
                     self._update_mini_preview(value, 'Received from clipboard')
-                    self._clip_busy = True
-                    self._ingest_clipboard(value)
+                    if self.run_mode.get() == 'auto':
+                        if self.clip_ask.get():
+                            self._ask_read_clipboard(value)
+                        else:
+                            self._ingest_clipboard(value)
+                    else:
+                        self._manual_clipboard_import(value)
         finally:
             try:
                 self.after(600, self._clipboard_poll)
@@ -3451,13 +3569,14 @@ class Studio(tk.Tk):
             if self.sel.uid not in self._clip_autoplay_queue:
                 self._clip_autoplay_queue.append(self.sel.uid)
             self._clip_busy = False
-            self.set_status('Copied text received. Preparing audio ...')
+            self.set_status('Copied text confirmed. Preparing audio ...')
             self.generate_selected()
         except Exception as exc:
             self._clip_busy = False
             self.set_status(f'Clipboard import failed: {exc}')
 
     def paste_and_go(self):
+        """Explicitly send the current clipboard text to TinyVoca for reading."""
         try:
             value = self.clipboard_get().strip()
         except tk.TclError:
