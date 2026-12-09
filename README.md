@@ -59,11 +59,11 @@ Each studio maintains its own virtual environment.
 **1. Clone the repository**
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/T-Rex-TTS-Studio.git
+git clone https://github.com/RennexTech/T-Rex-TTS-Studio.git
 cd T-Rex-TTS-Studio
 ```
 
-**2. Run setup**
+**2. Run setup - The word complete tells python do the 10 voices, install all their dependencies, get me up and running.**
 
 ```bash
 python setup.py --profile complete
@@ -144,7 +144,7 @@ Third-party components retain their respective licenses.
 
 Some engines, models, voices and bundled assets have additional restrictions.
 
-**Underdog Woof:** its included non-commercial license must be respected.
+**Underdog Woof:** its included non-commercial license. Show some love! And respect!💥🤘
 
 See the individual license files and third-party notices.
 
@@ -167,3 +167,5 @@ This is not one TTS engine pretending to be ten.
 It's ten independent studios under one roof.
 
 **Welcome to the T-Rex.** 🦖
+
+The project will be ported to a single C++ application / Android implementation. But for now, you can run it quite easy on any os, since its mostly python. 
