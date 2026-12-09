@@ -1152,6 +1152,7 @@ class Studio(tk.Tk):
         clip_initial = (bool(self.cfg.get('clip_watch', clip_default))
                         if self.cfg.get('clip_watch_user_set', False) else clip_default)
         self.clip_watch = tk.BooleanVar(value=clip_initial)
+        self.clip_ask = tk.BooleanVar(value=bool(self.cfg.get('clip_ask', True)))
         self.loop_playback = tk.BooleanVar(value=bool(self.cfg.get('loop_playback', False)))
         self.menus = []
 
@@ -1188,6 +1189,7 @@ class Studio(tk.Tk):
                 volume=round(self.volume.get(), 2), output=str(self.out_dir),
                 clip_watch=self.clip_watch.get(),
                 clip_watch_user_set=bool(self.cfg.get('clip_watch_user_set', False)),
+                clip_ask=self.clip_ask.get(),
                 loop_playback=self.loop_playback.get())
             SETTINGS_FILE.write_text(json.dumps(self.cfg, indent=2), encoding='utf-8')
         except Exception:
@@ -1577,12 +1579,18 @@ class Studio(tk.Tk):
             row=0, column=2, padx=(14, 10))
         ttk.Checkbutton(top, text='Loop', variable=self.loop_playback,
                         style='Card.TCheckbutton', command=self._save_cfg).grid(
-            row=0, column=3, padx=(0, 14))
-        ttk.Label(top, text='Volume', style='CardMuted.TLabel').grid(row=0, column=4)
+            row=0, column=3, padx=(0, 10))
+        ttk.Checkbutton(top, text='Ask', variable=self.clip_ask,
+                        style='Card.TCheckbutton', command=self._on_clip_ask_toggle).grid(
+            row=0, column=4, padx=(0, 7))
+        ttk.Button(top, text='Ask…', width=5, style='Small.TButton',
+                   command=self._ask_current_clipboard).grid(
+            row=0, column=5, padx=(0, 14))
+        ttk.Label(top, text='Volume', style='CardMuted.TLabel').grid(row=0, column=6)
         ttk.Scale(top, from_=0, to=1, variable=self.volume, length=100,
                   style='Card.Horizontal.TScale',
                   command=lambda v: self.player.set_volume(float(v))).grid(
-            row=0, column=5, padx=(8, 0))
+            row=0, column=7, padx=(8, 0))
 
         row = ttk.Frame(pl, style='CardInner.TFrame')
         row.grid(row=1, column=0, sticky='ew', pady=(8, 0))
@@ -1817,7 +1825,7 @@ class Studio(tk.Tk):
         self._style_seg()
         if auto:
             self.clip_check.state(['!disabled'])
-            self.set_status('Automatic: copied text asks for confirmation before it is read.')
+            self.set_status('Automatic: clipboard copies ' + ('ask before reading.' if self.clip_ask.get() else 'are read automatically.'))
         else:
             self.clip_check.state(['!disabled'])
             self.set_status('Manual: clipboard grab is off. Enable it only when you want a copy imported.')
@@ -1833,7 +1841,10 @@ class Studio(tk.Tk):
             return None
         raw = self._clip()
         if raw and raw.strip():
-            self._ask_read_clipboard(raw)
+            if self.clip_ask.get():
+                self._ask_read_clipboard(raw)
+            else:
+                self._submit_confirmed_clipboard(raw)
         return 'break'
 
     def auto_paste(self, force=False):
@@ -1870,12 +1881,24 @@ class Studio(tk.Tk):
             self._save_cfg()
         if self.clip_watch.get():
             if self.run_mode == 'auto':
-                self.set_status('Clipboard monitoring on. New copies will ask before reading.')
+                self.set_status('Clipboard monitoring on. ' + ('New copies will ask before reading.' if self.clip_ask.get() else 'New copies will be read automatically.'))
             else:
                 self.set_status('Manual clipboard grab on. Copies are imported, never auto-generated.')
         else:
             self._dismiss_clip_prompt()
             self.set_status('Clipboard monitoring off.')
+
+    def _on_clip_ask_toggle(self):
+        self._save_cfg()
+        if self.run_mode == 'auto':
+            self.set_status('Clipboard copies will ' + ('ask before reading.' if self.clip_ask.get() else 'be read automatically.'))
+
+    def _ask_current_clipboard(self):
+        raw = self._clip()
+        if not raw or not raw.strip():
+            self.set_status('There is no text in the clipboard to ask about.')
+            return
+        self._ask_read_clipboard(raw, manual_request=True)
 
     def _dismiss_clip_prompt(self):
         win = self._clip_prompt
@@ -1889,16 +1912,16 @@ class Studio(tk.Tk):
             except tk.TclError:
                 pass
 
-    def _ask_read_clipboard(self, raw):
-        """Small non-maximizing confirmation popup for Automatic mode."""
+    def _ask_read_clipboard(self, raw, manual_request=False):
+        """Show a compact, independent desktop confirmation popup."""
         if self._clip_prompt is not None:
             self._dismiss_clip_prompt()
         self._clip_prompt_text = raw
         win = tk.Toplevel(self)
         self._clip_prompt = win
         win.title('Pocket Studio · Clipboard')
-        win.transient(self)
         win.resizable(False, False)
+        win.attributes('-topmost', True)
         win.configure(bg=self.P['surface'])
         win.protocol('WM_DELETE_WINDOW', self._dismiss_clip_prompt)
 
@@ -1918,8 +1941,11 @@ class Studio(tk.Tk):
         def choose(yes):
             captured = self._clip_prompt_text
             self._dismiss_clip_prompt()
-            if yes and captured and self.clip_watch.get() and self.run_mode == 'auto':
-                self._submit_confirmed_clipboard(captured)
+            if yes and captured:
+                if self.run_mode == 'auto' and (self.clip_watch.get() or manual_request):
+                    self._submit_confirmed_clipboard(captured)
+                elif self.run_mode == 'manual' and manual_request:
+                    self._manual_clipboard_import(captured)
             elif not yes:
                 self.set_status('Clipboard copy ignored.')
         tk.Button(actions, text='No, dismiss', command=lambda: choose(False),
@@ -1934,12 +1960,13 @@ class Studio(tk.Tk):
 
         win.update_idletasks()
         width, height = win.winfo_reqwidth(), win.winfo_reqheight()
-        # Position near the top-right of the app without resizing or raising the main window.
-        x = self.winfo_rootx() + max(12, self.winfo_width() - width - 24)
-        y = self.winfo_rooty() + 58
+        # Float independently of the main GUI, over Word or any other foreground app.
+        sw, sh = win.winfo_screenwidth(), win.winfo_screenheight()
+        x = max(8, sw - width - 24)
+        y = max(8, sh - height - 90)
         win.geometry(f'{width}x{height}+{x}+{y}')
         win.lift()
-        win.grab_set()
+        # Deliberately do not grab input: the user can keep working in the other app.
         self.set_status('Clipboard detected. Waiting for your confirmation.')
 
     def _submit_confirmed_clipboard(self, raw):
@@ -1982,7 +2009,10 @@ class Studio(tk.Tk):
                 elif clip and clip.strip() and clip != self._clip_last:
                     self._clip_last = clip
                     if self.run_mode == 'auto':
-                        self._ask_read_clipboard(clip)
+                        if self.clip_ask.get():
+                            self._ask_read_clipboard(clip)
+                        else:
+                            self._submit_confirmed_clipboard(clip)
                     else:
                         self._manual_clipboard_import(clip)
         except tk.TclError:
@@ -2935,7 +2965,10 @@ class Studio(tk.Tk):
         if self.run_mode == 'auto' and self.clip_watch.get():
             raw = self._clip()
             if raw and raw.strip():
-                self._ask_read_clipboard(raw)
+                if self.clip_ask.get():
+                    self._ask_read_clipboard(raw)
+                else:
+                    self._submit_confirmed_clipboard(raw)
         else:
             self.paste_cursor()
         return 'break'
