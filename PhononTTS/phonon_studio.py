@@ -15,16 +15,16 @@ TITLE_FONT = ('Segoe UI', 20, 'bold', 'roman')
 TEXT_FONT = ('Georgia', 12)
 
 DARK = dict(
-    bg='#111827', surface='#192337', surface2='#22314A', border='#354966',
-    fg='#EDF4FF', muted='#A7B8D0', accent='#68B8F8', accent_hover='#8ACBFF',
-    accent_fg='#102033', text_bg='#0C1422', select='#294766', hl='#203B57',
-    ok='#78D6B0', err='#F09A9A', warn='#E9C477',
+    bg='#0a1514', surface='#10211f', surface2='#17302d', border='#245049',
+    fg='#e3f6f3', muted='#80aaa4', accent='#2dd4bf', accent_hover='#5eead4',
+    accent_fg='#03241f', text_bg='#081110', select='#14524c', hl='#14566a',
+    ok='#86efac', err='#fb7185', warn='#fbbf24',
 )
 LIGHT = dict(
-    bg='#F0F5FB', surface='#FFFFFF', surface2='#E5EDF7', border='#C7D5E6',
-    fg='#1D2D43', muted='#647A96', accent='#286EAD', accent_hover='#3787C9',
-    accent_fg='#FFFFFF', text_bg='#FFFFFF', select='#D7E8F8', hl='#E0EFFB',
-    ok='#287E76', err='#B6535D', warn='#936A20',
+    bg='#eff7f6', surface='#ffffff', surface2='#dfeeec', border='#bcd9d4',
+    fg='#0d2422', muted='#4f716d', accent='#0f766e', accent_hover='#115e59',
+    accent_fg='#ffffff', text_bg='#fafefd', select='#c3ebe5', hl='#bfe9f2',
+    ok='#15803d', err='#be123c', warn='#b45309',
 )
 
 import bisect
