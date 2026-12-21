@@ -48,12 +48,20 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import ttk, messagebox, filedialog, font as tkfont
 
+# Keep Pocket TTS / Hugging Face downloads beside this script instead of
+# scattering them through the Windows user profile on C:. These variables
+# are set before importing pocket_tts or huggingface_hub.
+ROOT = Path(__file__).resolve().parent
+HF_CACHE_DIR = ROOT / 'hf_cache'
+os.environ['HF_HOME'] = str(HF_CACHE_DIR)
+os.environ['HF_HUB_CACHE'] = str(HF_CACHE_DIR / 'hub')
+os.environ['HF_ASSETS_CACHE'] = str(HF_CACHE_DIR / 'assets')
+
 try:
     import numpy as np
 except ImportError:
     np = None
 
-ROOT = Path(__file__).resolve().parent
 SETTINGS_FILE = ROOT / f'{APP_SLUG}_settings.json'
 SESSION_FILE = ROOT / f'{APP_SLUG}_session.json'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
@@ -77,6 +85,20 @@ MODEL_CHOICES = [
     ('english_2m_2026-10',   'Micro  -  2M  (experimental, fastest)'),
 ]
 VOICE_IDS = [x for x, _ in VOICES]
+
+
+def configure_pocket_cache():
+    """Redirect Pocket TTS's non-HF model-file cache beside this script."""
+    import pocket_tts.utils.utils as pocket_utils
+
+    def local_cache_directory():
+        path = ROOT / 'pocket_cache'
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    # Pocket TTS stores HTTPS model bundles in ~/.cache/pocket_tts by default.
+    # Patch its cache-directory factory before any model weights are requested.
+    pocket_utils.make_cache_directory = local_cache_directory
 
 
 def find_ffmpeg():
@@ -1026,6 +1048,7 @@ class Backend:
 
 
     def _do_load(self):
+        configure_pocket_cache()
         from pocket_tts import TTSModel
         self._voices = {}
         lang = self.app.cfg.get(MODEL_CFG_KEY, MODEL_CHOICES[0][0])
@@ -1169,7 +1192,127 @@ class Studio(tk.Tk):
         self.after(80, self._pump)
         self.after(200, self._tick)
         self.after(250, self._clipboard_tick)
+        self._asset_prefetch_started = False
         self.backend.start()
+        self.after(900, self._schedule_asset_prefetch)
+
+    def _schedule_asset_prefetch(self):
+        """Wait for the selected model's initial load, then audit all assets."""
+        if self._asset_prefetch_started:
+            return
+        if self.backend.loading:
+            self.after(500, self._schedule_asset_prefetch)
+            return
+        self._asset_prefetch_started = True
+        threading.Thread(target=self._prefetch_all_assets, daemon=True,
+                         name='PocketAssetPrefetch').start()
+
+    def _prefetch_all_assets(self):
+        """Audit and fetch only missing model and voice files.
+
+        This deliberately downloads the files directly instead of loading four
+        full neural networks into RAM on every GUI launch. Pocket TTS's own
+        download helper checks its caches and fetches only missing assets.
+        """
+        log_path = ROOT / 'pocket_asset_audit.log'
+        failures = []
+
+        def log(message):
+            line = f'[{datetime.now():%Y-%m-%d %H:%M:%S}] {message}'
+            try:
+                with log_path.open('a', encoding='utf-8') as f:
+                    f.write(line + '\n')
+            except OSError:
+                pass
+            self.set_status(message)
+
+        try:
+            configure_pocket_cache()
+            from pocket_tts.utils.config import CONFIGS_DIR, load_config
+            from pocket_tts.utils.utils import (
+                download_if_necessary,
+                _ORIGINS_OF_PREDEFINED_VOICES,
+            )
+        except Exception as exc:
+            log(f'Asset check could not start: {exc}')
+            return
+
+        # The model configurations identify the exact weight files required by
+        # each model size. Downloading these files directly avoids allocating
+        # the complete model in memory just to perform a cache check.
+        for language, label in MODEL_CHOICES:
+            log(f'Checking/downloading {label} assets...')
+            config = None
+            try:
+                config_path = CONFIGS_DIR / f'{language}.yaml'
+                config = load_config(str(config_path))
+
+                required = []
+                flow_cfg = getattr(config, 'flow_lm', None)
+                mimi_cfg = getattr(config, 'mimi', None)
+
+                for value in (
+                    getattr(flow_cfg, 'weights_path', None),
+                    getattr(mimi_cfg, 'weights_path', None),
+                    getattr(config, 'weights_path', None),
+                ):
+                    if value:
+                        value = str(value)
+                        if value not in required:
+                            required.append(value)
+
+                if not required:
+                    raise RuntimeError('No model weight paths were found in its YAML config.')
+
+                for weight_path in required:
+                    download_if_necessary(weight_path)
+
+                # The regular bundle is preferred. Only fetch the no-voice-
+                # cloning fallback if the configured primary bundle failed.
+            except Exception as exc:
+                fallback = None
+                try:
+                    fallback = getattr(config, 'weights_path_without_voice_cloning', None)
+                except Exception:
+                    pass
+
+                if fallback:
+                    try:
+                        log(f'Primary weights unavailable for {language}; checking fallback bundle...')
+                        download_if_necessary(str(fallback))
+                    except Exception as fallback_exc:
+                        failures.append(f'{language}: {exc}; fallback: {fallback_exc}')
+                        log(f'{language} model download failed: {fallback_exc}')
+                else:
+                    failures.append(f'{language}: {exc}')
+                    log(f'{language} model download failed: {exc}')
+
+        # Voice recordings are shared across the model sizes. Pocket TTS maps
+        # the app's voice IDs to their exact Hugging Face repository files.
+        # hf_hub_download automatically reuses a valid cached file.
+        voice_total = len(VOICE_IDS)
+        for index, voice in enumerate(VOICE_IDS, 1):
+            log(f'Checking voice {index}/{voice_total}: {voice}')
+            try:
+                source = _ORIGINS_OF_PREDEFINED_VOICES.get(voice)
+                if not source:
+                    raise KeyError(f'No upstream voice asset is registered for {voice}.')
+                download_if_necessary(source)
+            except Exception as exc:
+                failures.append(f'voice {voice}: {exc}')
+                log(f'Voice download failed for {voice}: {exc}')
+
+        if failures:
+            try:
+                with log_path.open('a', encoding='utf-8') as f:
+                    f.write('\nFAILED ITEMS:\n')
+                    for item in failures:
+                        f.write(f'  - {item}\n')
+            except OSError:
+                pass
+            log(f'Asset audit finished: {len(failures)} item(s) failed. See pocket_asset_audit.log.')
+        else:
+            log(f'Pocket asset audit complete: all {len(MODEL_CHOICES)} models and {voice_total} voices are cached.')
 
     @staticmethod
     def _load_cfg():
