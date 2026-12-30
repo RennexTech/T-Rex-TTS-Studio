@@ -11,16 +11,16 @@ TITLE_FONT = ('Georgia', 20, 'bold', 'italic')
 TEXT_FONT = ('Georgia', 12)
 
 DARK = dict(
-    bg='#111827', surface='#1f2937', surface2='#374151', border='#4b5563',
-    fg='#f9fafb', muted='#9ca3af', accent='#06b6d4', accent_hover='#22d3ee',
-    accent_fg='#030712', text_bg='#0b0f19', select='#164e63', hl='#1f3a48',
-    ok='#34d399', err='#f87171', warn='#fbbf24',
+    bg='#0f111a', surface='#161925', surface2='#1f2335', border='#2f354d',
+    fg='#e2e8f0', muted='#7882a4', accent='#3b82f6', accent_hover='#60a5fa',
+    accent_fg='#020617', text_bg='#090a10', select='#1e3a8a', hl='#172554',
+    ok='#10b981', err='#fb7185', warn='#f59e0b',
 )
 LIGHT = dict(
-    bg='#f8fafc', surface='#ffffff', surface2='#f1f5f9', border='#cbd5e1',
-    fg='#0f172a', muted='#64748b', accent='#0284c7', accent_hover='#0369a1',
-    accent_fg='#ffffff', text_bg='#f8fafc', select='#e0f2fe', hl='#fef08a',
-    ok='#16a34a', err='#dc2626', warn='#d97706',
+    bg='#f4f7fb', surface='#ffffff', surface2='#eaf0f8', border='#cdd8e8',
+    fg='#0f172a', muted='#5a6782', accent='#2563eb', accent_hover='#1d4ed8',
+    accent_fg='#ffffff', text_bg='#f4f7fb', select='#dbeafe', hl='#fef3c7',
+    ok='#059669', err='#e11d48', warn='#d97706',
 )
 
 import bisect
@@ -3244,7 +3244,157 @@ def main():
                f'"{py if py.exists() else "python"}" -m pip install {pip_names}\n\n'
                'then launch again.')
         sys.exit(1)
+    install_skin(Studio, DARK, LIGHT, 'paradee ✦', '#c6f135', '#4d7c0f')
     Studio().mainloop()
+
+
+# ---------- side rail skin + clipboard reader ----------
+def clip_seq():
+    if sys.platform != 'win32':
+        return None
+    import ctypes
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+def install_skin(Studio, dark, light, name, accent_d, accent_l):
+    dark.update(bg='#121212', surface='#1b1b1b', surface2='#262626', border='#3a3a3a',
+                fg='#f5f1e8', muted='#a29d93', text_bg='#171717', accent=accent_d,
+                accent_hover=accent_d, accent_fg='#121212', select='#444444', hl='#4a4320')
+    light.update(bg='#f6f1e7', surface='#fffdf8', surface2='#ece5d6', border='#d8cfbc',
+                 fg='#22201c', muted='#6f685b', text_bg='#fffdf8', accent=accent_l,
+                 accent_hover=accent_l, accent_fg='#ffffff', select='#e8ddc4', hl='#ffe9a8')
+    init, theme = Studio.__init__, Studio._apply_theme
+    tiny = hasattr(Studio, '_ingest_clipboard')
+    if tiny:                       # retire the old poller so only one grabs
+        Studio._clipboard_poll = lambda self: None
+
+    def new_init(self):
+        init(self)
+        Kit(self, name, tiny)
+
+    def new_theme(self):
+        theme(self)
+        if hasattr(self, 'kit'):
+            self.kit.paint()
+    Studio.__init__, Studio._apply_theme = new_init, new_theme
+
+class Kit:
+    def __init__(self, app, name, tiny):
+        self.a, self.tiny, self.queue, self.mini = app, tiny, [], None
+        app.kit = self
+        c = app.cfg
+        self.grab = app.watch_clip if tiny else tk.BooleanVar(value=c.get('kit_grab', True))
+        self.ask = app.clip_ask if tiny else tk.BooleanVar(value=c.get('kit_ask', True))
+        self.loop = app.loop if tiny else tk.BooleanVar(value=c.get('kit_loop', False))
+        self.last, self.seq = self.read(), clip_seq()
+        self.build(name)
+        if not tiny:
+            ended = app.player.poll_ended
+            def poll_ended():
+                done = ended()
+                if done and self.loop.get():
+                    app.after(80, self.replay)
+                return done
+            app.player.poll_ended = poll_ended
+        app.after(500, self.poll)
+
+    def build(self, name):
+        a = self.a
+        head = a.grid_slaves(row=0, column=0)[0]
+        if self.tiny:              # same buttons, same spots, one shared setting
+            for w in head.winfo_children():
+                if 'text' in w.keys() and str(w.cget('text')).startswith('Ask\u2026'):
+                    w.configure(text='Read now', command=lambda: self.take(self.read()))
+            return
+        bar = ttk.Frame(head)
+        bar.grid(row=1, column=0, columnspan=20, sticky='e', pady=(8, 0))
+        for text, var in (('Clipboard Grab', self.grab), ('Ask', self.ask), ('Loop', self.loop)):
+            ttk.Checkbutton(bar, text=text, variable=var, command=self.save).pack(side='left', padx=5)
+        for text, cmd in (('Read now', lambda: self.take(self.read())),
+                          ('Mini reader', self.toggle_mini)):
+            ttk.Button(bar, text=text, command=cmd, style='Ghost.TButton').pack(side='left', padx=4)
+
+    def paint(self):
+        pass
+
+    def save(self):
+        self.a.cfg.update(kit_grab=self.grab.get(), kit_ask=self.ask.get(),
+                          kit_loop=self.loop.get())
+        self.a._save_cfg()
+
+    def read(self):
+        try:
+            return self.a.clipboard_get().strip()
+        except tk.TclError:
+            return ''
+
+    def poll(self):
+        try:
+            seq, value = clip_seq(), self.read()
+            new = value and (value != self.last if seq is None else seq != self.seq)
+            if value:
+                self.last, self.seq = value, seq
+            if new and self.grab.get() and not self.own_copy():
+                if not self.ask.get() or self.confirm(value):
+                    self.take(value)
+            self.autoplay()
+        finally:
+            self.a.after(500, self.poll)
+
+    def own_copy(self):
+        return self.a.focus_displayof() is not None   # copied inside the studio
+
+    def confirm(self, value):
+        from tkinter import messagebox
+        top = tk.Toplevel(self.a)
+        top.withdraw()
+        top.attributes('-topmost', True)
+        ok = messagebox.askyesno('Read this?', value[:200], parent=top)
+        top.destroy()
+        return ok
+
+    def take(self, value):
+        a = self.a
+        if not value:
+            return a.set_status('Clipboard is empty.')
+        a._sync_part_text()
+        if not a._blank_selected():
+            a._new_part('', select=True)
+        if self.tiny:
+            a._update_mini_preview(value, 'Received from clipboard')
+            return a._ingest_clipboard(value)
+        a._set_editor_text(value)
+        part = a.sel
+        if a.generate_part(part):
+            self.queue.append(part)
+        if self.mini and self.mini.winfo_exists():
+            self.mini_text.configure(text=value[:300])
+
+    def autoplay(self):
+        a = self.a
+        while self.queue and (self.queue[0] not in a.parts or self.queue[0].state == 'error'):
+            self.queue.pop(0)
+        if self.queue and self.queue[0].state == 'done' and a.player.state == 'stopped':
+            a._play_part(self.queue.pop(0), autoplay=True)
+
+    def replay(self):
+        part = getattr(self.a, 'player_part', None)
+        if part in self.a.parts:
+            self.a._play_part(part)
+
+    def toggle_mini(self):
+        if self.mini and self.mini.winfo_exists():
+            return self.mini.destroy()
+        P = self.a.P
+        m = self.mini = tk.Toplevel(self.a, bg=P['surface'], padx=12, pady=10)
+        m.title('Mini reader')
+        m.attributes('-topmost', True)
+        self.mini_text = tk.Label(m, text='Copy something…', bg=P['surface'], fg=P['fg'],
+                                  wraplength=300, width=42, height=5, justify='left')
+        self.mini_text.pack()
+        for text, cmd in (('Play / pause', self.a.toggle_play),
+                          ('Read clipboard', lambda: self.take(self.read()))):
+            tk.Button(m, text=text, command=cmd, bg=P['accent'], fg=P['accent_fg'],
+                      relief='flat', padx=10).pack(side='left', padx=4)
 
 
 if __name__ == '__main__':

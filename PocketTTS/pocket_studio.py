@@ -1723,6 +1723,7 @@ class Studio(tk.Tk):
         ttk.Checkbutton(top, text='Loop', variable=self.loop_playback,
                         style='Card.TCheckbutton', command=self._save_cfg).grid(
             row=0, column=3, padx=(0, 10))
+        ttk.Button(top, text='Mini', style='Small.TButton', command=self.toggle_mini).grid(row=1, column=4, pady=(4, 0))
         ttk.Checkbutton(top, text='Ask', variable=self.clip_ask,
                         style='Card.TCheckbutton', command=self._on_clip_ask_toggle).grid(
             row=0, column=4, padx=(0, 7))
@@ -2085,10 +2086,7 @@ class Studio(tk.Tk):
             captured = self._clip_prompt_text
             self._dismiss_clip_prompt()
             if yes and captured:
-                if self.run_mode == 'auto' and (self.clip_watch.get() or manual_request):
-                    self._submit_confirmed_clipboard(captured)
-                elif self.run_mode == 'manual' and manual_request:
-                    self._manual_clipboard_import(captured)
+                self._submit_confirmed_clipboard(captured)
             elif not yes:
                 self.set_status('Clipboard copy ignored.')
         tk.Button(actions, text='No, dismiss', command=lambda: choose(False),
@@ -2140,6 +2138,23 @@ class Studio(tk.Tk):
         self.set_status('Clipboard imported into Manual mode. Press Generate when ready.')
         self._save_session_soon()
 
+    def toggle_mini(self):
+        m = getattr(self, '_mini', None)
+        if m is not None and m.winfo_exists():
+            return m.destroy()
+        P = self.P
+        m = self._mini = tk.Toplevel(self, bg=P['surface'], padx=10, pady=10)
+        m.title('Mini reader')
+        m.attributes('-topmost', True)
+
+        def read():
+            raw = self._clip()
+            if raw and raw.strip():
+                self._submit_confirmed_clipboard(raw)
+        for text, cmd in (('Play / pause', self.toggle_play), ('Read clipboard', read)):
+            tk.Button(m, text=text, command=cmd, bg=P['accent'], fg=P['accent_fg'],
+                      relief='flat', padx=12, pady=5).pack(side='left', padx=4)
+
     def _clipboard_tick(self):
         try:
             if self.clip_watch.get():
@@ -2151,13 +2166,10 @@ class Studio(tk.Tk):
                     self._clip_last = clip
                 elif clip and clip.strip() and clip != self._clip_last:
                     self._clip_last = clip
-                    if self.run_mode == 'auto':
-                        if self.clip_ask.get():
-                            self._ask_read_clipboard(clip)
-                        else:
-                            self._submit_confirmed_clipboard(clip)
+                    if self.clip_ask.get():
+                        self._ask_read_clipboard(clip)
                     else:
-                        self._manual_clipboard_import(clip)
+                        self._submit_confirmed_clipboard(clip)
         except tk.TclError:
             pass
         finally:
@@ -2186,7 +2198,7 @@ class Studio(tk.Tk):
 
     def _maybe_start_clip_playback(self):
         """Start the next confirmed clipboard part only when current audio has ended."""
-        if not (self.clip_watch.get() and self.run_mode == 'auto' and self.mode == 'parts'):
+        if not (self.clip_watch.get() and self.mode == 'parts'):
             return
         if self._loading_audio or self.player.state in ('playing', 'paused', 'buffering'):
             return

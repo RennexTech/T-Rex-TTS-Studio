@@ -3525,7 +3525,118 @@ def main():
                f'"{py if py.exists() else "python"}" -m pip install {pip_names}\n\n'
                'then launch again.')
         sys.exit(1)
+    add_extras(Studio)
     Studio().mainloop()
+
+
+# ---------- clipboard reader, loop, mini reader ----------
+import sys as _sys
+
+
+def clip_seq():
+    if _sys.platform != 'win32':
+        return None
+    import ctypes
+    return ctypes.windll.user32.GetClipboardSequenceNumber()
+
+
+def add_extras(Studio):
+    init = Studio.__init__
+
+    def new_init(self):
+        init(self)
+        Extras(self)
+    Studio.__init__ = new_init
+
+
+class Extras:
+    def __init__(self, app):
+        self.a, self.queue, self.mini = app, [], None
+        app.extras = self
+        c = app.cfg
+        self.grab = tk.BooleanVar(value=c.get('kit_grab', True))
+        self.ask = tk.BooleanVar(value=c.get('kit_ask', True))
+        self.loop = tk.BooleanVar(value=c.get('kit_loop', False))
+        self.last, self.seq = self.read(), clip_seq()
+        bar = ttk.Frame(app.grid_slaves(row=0, column=0)[0])
+        bar.grid(row=1, column=0, columnspan=20, sticky='e', pady=(8, 0))
+        for text, var in (('Clipboard Grab', self.grab), ('Ask', self.ask), ('Loop', self.loop)):
+            ttk.Checkbutton(bar, text=text, variable=var, command=self.save).pack(side='left', padx=5)
+        for text, cmd in (('Read now', lambda: self.take(self.read())), ('Mini', self.toggle_mini)):
+            ttk.Button(bar, text=text, command=cmd, style='Ghost.TButton').pack(side='left', padx=4)
+        ended = app.player.poll_ended
+
+        def poll_ended():
+            done = ended()
+            if done and self.loop.get():
+                app.after(80, self.replay)
+            return done
+        app.player.poll_ended = poll_ended
+        app.after(500, self.poll)
+
+    def save(self):
+        self.a.cfg.update(kit_grab=self.grab.get(), kit_ask=self.ask.get(), kit_loop=self.loop.get())
+        self.a._save_cfg()
+
+    def read(self):
+        try:
+            return self.a.clipboard_get().strip()
+        except tk.TclError:
+            return ''
+
+    def poll(self):
+        try:
+            seq, value = clip_seq(), self.read()
+            new = value and (value != self.last if seq is None else seq != self.seq)
+            if value:
+                self.last, self.seq = value, seq
+            if new and self.grab.get() and self.a.focus_displayof() is None:
+                if not self.ask.get() or self.confirm(value):
+                    self.take(value)
+            q, a = self.queue, self.a
+            while q and (q[0] not in a.parts or q[0].state == 'error'):
+                q.pop(0)
+            if q and q[0].state == 'done' and a.player.state == 'stopped':
+                a._play_part(q.pop(0), autoplay=True)
+        finally:
+            self.a.after(500, self.poll)
+
+    def confirm(self, value):
+        top = tk.Toplevel(self.a)
+        top.withdraw()
+        top.attributes('-topmost', True)
+        ok = messagebox.askyesno('Read this?', value[:200], parent=top)
+        top.destroy()
+        return ok
+
+    def take(self, value):
+        a = self.a
+        if not value:
+            return a.set_status('Clipboard is empty.')
+        a._sync_part_text()
+        if not a._blank_selected():
+            a._new_part('', select=True)
+        a._set_editor_text(value)
+        part = a.sel
+        if a.generate_part(part):
+            self.queue.append(part)
+
+    def replay(self):
+        part = getattr(self.a, 'player_part', None)
+        if part in self.a.parts:
+            self.a._play_part(part)
+
+    def toggle_mini(self):
+        if self.mini and self.mini.winfo_exists():
+            return self.mini.destroy()
+        P = self.a.P
+        m = self.mini = tk.Toplevel(self.a, bg=P['surface'], padx=10, pady=10)
+        m.title('Mini reader')
+        m.attributes('-topmost', True)
+        for text, cmd in (('Play / pause', self.a.toggle_play),
+                          ('Read clipboard', lambda: self.take(self.read()))):
+            tk.Button(m, text=text, command=cmd, bg=P['accent'], fg=P['accent_fg'],
+                      relief='flat', padx=12, pady=5).pack(side='left', padx=4)
 
 
 if __name__ == '__main__':

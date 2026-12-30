@@ -1059,6 +1059,7 @@ class Studio(tk.Tk):
         ttk.Checkbutton(head, text='Clipboard Grab', variable=self.clip_watch,
                         command=self._clipboard_setting_changed).grid(row=0, column=6,
                                                                        padx=(0, 6))
+        ttk.Button(head, text='Mini', command=self.toggle_mini).grid(row=1, column=7, pady=(6, 0))
         ttk.Checkbutton(head, text='Ask', variable=self.clip_ask,
                         command=self._on_clip_ask_toggle).grid(row=0, column=7,
                                                                padx=(0, 5))
@@ -2544,10 +2545,7 @@ class Studio(tk.Tk):
             captured = self._clip_prompt_text
             self._dismiss_clip_prompt()
             if yes and captured:
-                if self.run_mode.get() == 'auto':
-                    self._submit_confirmed_clipboard(captured)
-                else:
-                    self._manual_clipboard_import(captured)
+                self._submit_confirmed_clipboard(captured)
             elif not yes:
                 self.set_status('Clipboard copy ignored.')
         tk.Button(actions, text='No, dismiss', command=lambda: choose(False),
@@ -2610,6 +2608,23 @@ class Studio(tk.Tk):
         self.set_status(f'Confirmed: cleaned and queued {queued} part(s).')
         self._save_session_soon()
 
+    def toggle_mini(self):
+        m = getattr(self, '_mini', None)
+        if m is not None and m.winfo_exists():
+            return m.destroy()
+        P = self.P
+        m = self._mini = tk.Toplevel(self, bg=P['surface'], padx=10, pady=10)
+        m.title('Mini reader')
+        m.attributes('-topmost', True)
+
+        def read():
+            raw = self._clip()
+            if raw and raw.strip():
+                self._submit_confirmed_clipboard(raw)
+        for text, cmd in (('Play / pause', self.toggle_play), ('Read clipboard', read)):
+            tk.Button(m, text=text, command=cmd, bg=P['accent'], fg=P['accent_fg'],
+                      relief='flat', padx=12, pady=5).pack(side='left', padx=4)
+
     def _clipboard_tick(self):
         try:
             if self.clip_watch.get():
@@ -2621,13 +2636,10 @@ class Studio(tk.Tk):
                     self._clip_last = clip
                 elif clip and clip.strip() and clip != self._clip_last:
                     self._clip_last = clip
-                    if self.run_mode.get() == 'auto':
-                        if self.clip_ask.get():
-                            self._ask_read_clipboard(clip)
-                        else:
-                            self._submit_confirmed_clipboard(clip)
+                    if self.clip_ask.get():
+                        self._ask_read_clipboard(clip)
                     else:
-                        self._manual_clipboard_import(clip)
+                        self._submit_confirmed_clipboard(clip)
         except tk.TclError:
             pass
         finally:
